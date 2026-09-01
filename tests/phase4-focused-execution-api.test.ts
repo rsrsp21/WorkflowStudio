@@ -1,0 +1,66 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CodexFocusedTaskRequest } from '@/src/adapters/codex-adapter';
+import { compileWorkflowRun } from '@/src/domain/runtime';
+import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
+import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+
+let directory = '';
+
+beforeEach(async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-focused-api-'));
+  vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory);
+  vi.resetModules();
+});
+
+afterEach(async () => {
+  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
+  resetDatabaseForTests();
+  vi.unstubAllEnvs();
+  vi.resetModules();
+  vi.clearAllMocks();
+  await rm(directory, { recursive: true, force: true });
+});
+
+describe('Phase 4 focused execution API', () => {
+  it('executes the next owned node with focused context and persists structured output', async () => {
+    const { createSession, createUser } = await import('@/src/auth/auth');
+    const user = createUser({ name: 'Execution owner', email: 'execution@example.com', password: 'password-123', role: 'builder' });
+    if (!user) throw new Error('Could not create user.');
+    const session = createSession(user.id);
+    const plan = structuredClone(STARTER_WORKFLOWS[0]);
+    plan.planningPrompt = 'SECRET FULL PLANNING PROMPT';
+    const project = createProject({ id: 'focused-project', name: 'Focused project', rootPath: directory, workspaceKind: 'repository' });
+    const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
+    const assignment = createProjectWorkflow({ id: 'focused-assignment', project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: directory }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory], requireApprovalForDestructiveActions: true } });
+    const compiled = compileWorkflowRun(user.id, plan, assignment, []);
+    if (!compiled.run) throw new Error(compiled.errors.join(' '));
+    const { RunRepository } = await import('@/src/storage/run-repository');
+    new RunRepository().upsert(user.id, compiled.run);
+
+    const requests: CodexFocusedTaskRequest[] = [];
+    vi.doMock('@/src/adapters/codex-app-server-adapter', () => ({ createCodexPlanningAdapter: () => ({
+      createPlanningThread: vi.fn(),
+      runFocusedTask: vi.fn(async (request: CodexFocusedTaskRequest) => {
+        requests.push(request);
+        const output = Object.fromEntries(request.outputKeys.map((key) => [key, { accepted: true }]));
+        return { output, selectedCondition: request.edgeConditions[0] ?? '', summary: 'Focused node completed.', artifacts: [{ path: path.join(directory, 'focused-result.json'), description: 'Focused result', rootPath: directory, sandboxMode: 'read-only' as const, writeAllowed: false }], providerThreadId: 'thread-focused-api', trace: { runId: request.runId, taskId: request.taskId, sourcePlanId: request.sourcePlanId, workflowId: request.workflowId, assignmentId: request.assignmentId, projectId: request.projectId, nodeId: request.nodeId } };
+      })
+    }) }));
+    const route = await import('@/src/app/api/runs/[runId]/execute/route');
+    const response = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: { cookie: `workflow_studio_session=${session.token}` } }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.transition).toMatchObject({ kind: 'branched', nodeRun: { nodeId: plan.nodes[0].id, status: 'completed', attempt: 1 } });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ runId: compiled.run.id, taskId: `${compiled.run.id}:${plan.nodes[0].id}`, sourcePlanId: plan.id, workflowId: plan.id, assignmentId: assignment.id, projectId: project.id, nodeId: plan.nodes[0].id, prompt: plan.nodes[0].prompt, workspacePath: directory, harness: { sandboxMode: 'read-only' } });
+    expect(JSON.stringify(requests[0])).not.toContain(plan.planningPrompt);
+    const persisted = new RunRepository().read(user.id, compiled.run.id);
+    expect(persisted?.nodeRuns[0]).toMatchObject({ status: 'completed', output: { result: { accepted: true } }, summary: 'Focused node completed.', providerThreadId: 'thread-focused-api', artifactIds: [`${compiled.run.id}:artifact:1`] });
+    expect(persisted?.artifacts[0]).toMatchObject({ nodeId: plan.nodes[0].id, path: path.join(directory, 'focused-result.json'), rootPath: directory, writeAllowed: false });
+    expect(persisted?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.completed', 'route.selected']);
+  }, 15000);
+});

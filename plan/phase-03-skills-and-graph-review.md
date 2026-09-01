@@ -2,7 +2,7 @@
 
 **Schedule:** Days 5–6
 
-**Status:** Complete. Reusable workflow assignments, versioned skill lifecycle, validated graph approval, routed workspaces, and automated coverage are implemented.
+**Status:** Complete. Reusable workflow assignments, versioned skill lifecycle, loop-aware graph approval, external-input autofill, routed workspaces, and automated coverage are implemented.
 
 Detailed task breakdown and status: [plan/phases/phase3-tasks.md](./phases/phase3-tasks.md)
 

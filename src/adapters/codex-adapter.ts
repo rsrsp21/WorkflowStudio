@@ -1,4 +1,5 @@
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
+import type { HarnessPolicy, NodeType } from '@/src/domain/models';
 
 export type CodexPlanningRequest = PlanningRequest;
 
@@ -6,13 +7,63 @@ export type CodexPlanningRequest = PlanningRequest;
 export interface CodexFocusedTaskRequest {
   runId: string;
   taskId: string;
+  sourcePlanId: string;
+  workflowId: string;
+  workflowVersion: number;
+  assignmentId: string;
+  projectId: string;
+  nodeId: string;
+  nodeName: string;
+  nodeType: NodeType;
   prompt: string;
   workspacePath: string;
+  input: Record<string, unknown>;
+  outputKeys: string[];
+  edgeConditions: string[];
+  skills: CodexFocusedSkill[];
+  harness: HarnessPolicy;
+}
+
+export interface CodexFocusedSkill {
+  id: string;
+  name: string;
+  version: number;
+  instructions: string;
+  requiredContext: string[];
+  requiredPermissions: string[];
+  validationCriteria: string[];
+}
+
+export interface CodexFocusedTaskTrace {
+  runId: string;
+  taskId: string;
+  sourcePlanId: string;
+  workflowId: string;
+  assignmentId: string;
+  projectId: string;
+  nodeId: string;
+}
+
+export interface CodexFocusedTaskResult {
+  output: Record<string, unknown>;
+  selectedCondition: string;
+  summary: string;
+  artifacts: CodexFocusedArtifact[];
+  trace: CodexFocusedTaskTrace;
+  providerThreadId?: string;
+}
+
+export interface CodexFocusedArtifact {
+  path: string;
+  description: string;
+  rootPath: string;
+  sandboxMode: HarnessPolicy['sandboxMode'];
+  writeAllowed: boolean;
 }
 
 export interface CodexAdapter {
   createPlanningThread(request: CodexPlanningRequest, onEvent?: (event: CodexEvent) => void): Promise<PlanningResult>;
-  runFocusedTask(request: CodexFocusedTaskRequest): Promise<unknown>;
+  runFocusedTask(request: CodexFocusedTaskRequest): Promise<CodexFocusedTaskResult>;
 }
 
 export interface CodexEvent {

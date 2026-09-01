@@ -1,6 +1,6 @@
 # Phase 4: Mastra Runtime and Codex Execution
 
-**Status:** In progress. P4-T01 and P4-T02 are complete; approved assignments compile into protected, inspectable run summaries. P4-T03 sequential execution is next.
+**Status:** Complete. Approved assignments compile external input values into durable runs, execute focused Codex tasks, choose explicit branches, run bounded revision cycles, enforce assignment-root read/write boundaries, persist append-only execution history and artifacts, and recover interrupted nodes from durable state.
 
 Detailed task breakdown and status: [plan/phases/phase4-tasks.md](./phases/phase4-tasks.md)
 

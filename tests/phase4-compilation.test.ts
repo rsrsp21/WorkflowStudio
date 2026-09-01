@@ -39,7 +39,7 @@ async function readyAssignment(userId: string, status: 'draft' | 'ready' = 'read
   plan.edges = plan.edges.map((edge) => ({ ...edge, from: edge.from.replace(STARTER_WORKFLOWS[0].id, plan.id), to: edge.to.replace(STARTER_WORKFLOWS[0].id, plan.id) }));
   const project = createProject({ id: `project-${status}`, name: 'Runtime project', rootPath: path.join(directory, 'project'), workspaceKind: 'empty' });
   const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', version: plan.version ?? 1, status: 'published' });
-  const assignment = createProjectWorkflow({ id: `assignment-${status}`, project, workflow: definition, status, graphOverride: plan, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
+  const assignment = createProjectWorkflow({ id: `assignment-${status}`, project, workflow: definition, status, graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
   const { WorkflowRepository } = await import('@/src/storage/workflow-repository');
   const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
   new WorkflowRepository().upsert(userId, plan);
@@ -59,6 +59,7 @@ describe('Phase 4 approval-bound compilation', () => {
     expect(response.status).toBe(201);
     expect(result.run).toMatchObject({ userId: owner.user.id, projectId: assignment.projectId, workflowId: assignment.workflowId, assignmentId: assignment.id, rootPath: assignment.rootPath, status: 'compiled' });
     expect(result.run.compiledWorkflow.nodes.map((node: { focusedPrompt: string }) => node.focusedPrompt)).toEqual(plan.nodes.map((node) => node.prompt));
+    expect(result.run.compiledWorkflow.assignmentInputs).toEqual({ project: assignment.rootPath });
     expect(JSON.stringify(result.run)).not.toContain(plan.planningPrompt);
     expect(result.run.nodeRuns).toHaveLength(plan.nodes.length);
     expect((await stores.projectWorkflows.readAll())[0].runIds).toEqual([result.run.id]);

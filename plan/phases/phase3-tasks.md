@@ -4,7 +4,7 @@
 **Schedule:** Days 5–6  
 **Outcome:** A user can create reusable workflows from one dashboard, edit their graph and skills, and select a project only when using or running a workflow.
 
-**Current status:** Complete. All Phase 3 acceptance criteria are implemented and covered by the 64-test suite, lint, TypeScript, and production-build verification.
+**Current status:** Complete. All Phase 3 acceptance criteria, including loop-aware approval validation and assignment-input handling, are implemented and covered by the 85-test suite, lint, TypeScript, and production-build verification.
 
 ## Day 5 — Project and workflow foundations
 
@@ -185,7 +185,19 @@
 
 **Done when:** Critical workspace, reuse, skill, graph-review, and execution-boundary paths are covered by automated tests.
 
-**Status:** Done. The 64-test suite covers workspace inspection and atomic persistence recovery, authentication and cross-user workflow isolation, no-sidebar/project-independent UI contracts, consistent icon/input contracts, strict planning schemas, structured prompt composition, iterative and acknowledged-unresolved question paths, installed-skill matching, generated-skill cleanup, multi-project assignment isolation, graph overrides, ordered version pins, inactive skill rejection, immutable publication, reachability/input/path/cycle validation, approval unlocking, and identifier preservation.
+**Status:** Done. The 85-test suite covers workspace inspection and atomic persistence recovery, authentication and cross-user workflow isolation, no-sidebar/project-independent UI contracts, consistent icon/input contracts, strict planning schemas, structured prompt composition, iterative and acknowledged-unresolved question paths, installed-skill matching, generated-skill cleanup, multi-project assignment isolation, graph overrides, ordered version pins, inactive skill rejection, immutable publication, loop-aware reachability and external-input validation, approval unlocking, and identifier preservation.
+
+### P3-T15 - Harden loop-aware approval and assignment inputs
+
+- Treat an edge from a bounded loop node back into its revision path as a backedge rather than a normal entry dependency.
+- Derive true workflow inputs as consumed keys that no graph node produces.
+- Accept loop-carried values on later iterations without requiring them on the first pass.
+- Require assignment values only for true external inputs and autofill source inputs from the selected project root.
+- Suppress unreachable-node and terminal-path cascades when a graph genuinely has no entry.
+
+**Done when:** A valid draft-review-revise workflow has a stable entry node, assignment inputs are explicit and available, and approval feedback reports root causes rather than cascading errors.
+
+**Status:** Done. Loop-aware entry and input analysis, project-root input autofill, focused assignment-input errors, and cascade suppression are implemented with regression coverage based on the requirements-review workflow shape.
 
 ## Dependencies
 
@@ -205,6 +217,7 @@
 | P3-T12 | P3-T02, P3-T03, P3-T05, P3-T08 |
 | P3-T13 | P3-T05, P3-T07, P3-T08 |
 | P3-T14 | P3-T08, P3-T12, P3-T13 |
+| P3-T15 | P3-T04, P3-T09, P3-T10 |
 
 ## Phase 3 acceptance checklist
 
@@ -223,6 +236,7 @@
 - [x] Graph, skill registry, skill creation, and skill editing have dedicated routes.
 - [x] User can inspect and edit generated graph nodes and connections. Advanced schema/provenance editing remains.
 - [x] Graph validation catches missing inputs, invalid edges, unreachable nodes, and incomplete paths.
+- [x] Bounded revision backedges preserve a valid entry node, and true external inputs are autofilled and validated on the assignment.
 - [x] Graph has a readable non-visual stage and connection representation.
 - [x] Execution remains disabled until project, skill, graph, and approval validation pass; Phase 3 now persists the validated ready boundary consumed by Phase 4.
 - [x] Project, workflow, assignment, root-path, plan, and skill-version identifiers are preserved for Phase 4 runtime execution.

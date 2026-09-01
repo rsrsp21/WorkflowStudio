@@ -1,11 +1,26 @@
-import { validateWorkflowGraph, type HarnessPolicy, type NodeType, type WorkflowEdge, type WorkflowPlan } from './models';
+import { boundedLoopBackEdgeKeys, validateWorkflowGraph, type HarnessPolicy, type NodeType, type WorkflowEdge, type WorkflowPlan } from './models';
 import type { ProjectWorkflow, Skill, SkillVersionReference } from './workspace';
+import { assertRuntimeWorkspaceBoundary, canonicalWorkspacePath, isWithinWorkspaceRoot } from './workspace-boundary';
 
 export const RUN_SCHEMA_VERSION = 1;
 export const COMPILED_WORKFLOW_SCHEMA_VERSION = 1;
 
 export type WorkflowRunStatus = 'compiled' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 export type NodeRunStatus = 'pending' | 'running' | 'waiting-approval' | 'completed' | 'failed' | 'skipped';
+export type EdgeRunStatus = 'pending' | 'selected' | 'rejected';
+export type RunEventType =
+  | 'run.compiled'
+  | 'node.started'
+  | 'node.waiting-approval'
+  | 'node.completed'
+  | 'node.retry-scheduled'
+  | 'node.failed'
+  | 'node.recovered'
+  | 'route.selected'
+  | 'loop.iterated'
+  | 'loop.exhausted'
+  | 'run.completed'
+  | 'run.failed';
 
 export interface CompiledWorkflowNode {
   id: string;
@@ -27,6 +42,7 @@ export interface CompiledWorkflow {
   assignmentId: string;
   projectId: string;
   rootPath: string;
+  assignmentInputs: Record<string, string>;
   entryNodeIds: string[];
   nodes: CompiledWorkflowNode[];
   edges: WorkflowEdge[];
@@ -40,10 +56,50 @@ export interface NodeRun {
   taskId: string;
   status: NodeRunStatus;
   attempt: number;
+  iteration: number;
+  input?: Record<string, unknown>;
   startedAt?: string;
   completedAt?: string;
   output?: Record<string, unknown>;
+  selectedCondition?: string;
+  summary?: string;
+  artifactIds: string[];
+  providerThreadId?: string;
   error?: string;
+}
+
+export interface EdgeRun {
+  edgeIndex: number;
+  from: string;
+  to: string;
+  condition: string;
+  status: EdgeRunStatus;
+  traversalCount: number;
+}
+
+export interface RunArtifact {
+  id: string;
+  runId: string;
+  nodeId: string;
+  taskId: string;
+  path: string;
+  description: string;
+  rootPath: string;
+  sandboxMode: HarnessPolicy['sandboxMode'];
+  writeAllowed: boolean;
+  createdAt: string;
+}
+
+export interface RunEvent {
+  id: string;
+  sequence: number;
+  runId: string;
+  type: RunEventType;
+  timestamp: string;
+  nodeId?: string;
+  taskId?: string;
+  message: string;
+  data?: Record<string, unknown>;
 }
 
 export interface WorkflowRun {
@@ -59,20 +115,32 @@ export interface WorkflowRun {
   status: WorkflowRunStatus;
   compiledWorkflow: CompiledWorkflow;
   nodeRuns: NodeRun[];
+  edgeRuns: EdgeRun[];
+  loopIterations: Record<string, number>;
+  artifacts: RunArtifact[];
+  events: RunEvent[];
   createdAt: string;
   updatedAt: string;
 }
 
 export interface CompilationResult { run?: WorkflowRun; errors: string[]; warnings: string[] }
 
-function normalized(value: string) {
-  return value.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/$/, '').toLowerCase();
+export function appendRunEvent(run: WorkflowRun, event: Omit<RunEvent, 'id' | 'sequence' | 'runId'>): RunEvent {
+  const sequence = run.events.length + 1;
+  const record: RunEvent = { ...event, id: `${run.id}:event:${sequence}`, sequence, runId: run.id };
+  run.events.push(record);
+  return record;
 }
 
-function withinRoot(candidate: string, root: string) {
-  const child = normalized(candidate);
-  const parent = normalized(root);
-  return child === parent || child.startsWith(`${parent}/`);
+export function hydrateWorkflowRun(value: WorkflowRun): WorkflowRun {
+  const run = structuredClone(value);
+  run.nodeRuns = run.nodeRuns.map((node) => ({ ...node, iteration: node.iteration ?? 0, artifactIds: node.artifactIds ?? [] }));
+  run.edgeRuns ??= run.compiledWorkflow.edges.map((edge, edgeIndex) => ({ edgeIndex, from: edge.from, to: edge.to, condition: edge.condition?.trim() ?? '', status: 'pending', traversalCount: 0 }));
+  run.loopIterations ??= {};
+  run.compiledWorkflow.assignmentInputs ??= {};
+  run.artifacts ??= [];
+  run.events ??= [{ id: `${run.id}:event:1`, sequence: 1, runId: run.id, type: 'run.compiled', timestamp: run.createdAt, message: 'Approved assignment compiled into a durable run.' }];
+  return run;
 }
 
 export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignment: ProjectWorkflow, skills: Skill[]): CompilationResult {
@@ -80,15 +148,34 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
   if (assignment.status !== 'ready') errors.push('Only a ready project assignment can be compiled.');
   if (assignment.workflowId !== plan.id) errors.push('Assignment workflow does not match the source plan.');
   if (!assignment.permissions.allowedWorkspacePaths.length) errors.push('At least one approved workspace path is required.');
-  for (const allowedPath of assignment.permissions.allowedWorkspacePaths) if (!withinRoot(allowedPath, assignment.rootPath)) errors.push(`Runtime workspace path is outside the approved root: ${allowedPath}.`);
+  for (const allowedPath of assignment.permissions.allowedWorkspacePaths) if (!isWithinWorkspaceRoot(allowedPath, assignment.rootPath)) errors.push(`Runtime workspace path is outside the approved root: ${allowedPath}.`);
+  try {
+    const approvedRoot = canonicalWorkspacePath(assignment.rootPath);
+    const onlyAllowedPath = assignment.permissions.allowedWorkspacePaths[0] ?? '';
+    const exactRoot = isWithinWorkspaceRoot(onlyAllowedPath, approvedRoot) && isWithinWorkspaceRoot(approvedRoot, onlyAllowedPath);
+    if (assignment.permissions.allowedWorkspacePaths.length !== 1 || !exactRoot) {
+      errors.push('Runtime workspace access must contain only the approved project root.');
+    }
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : 'Runtime workspace path is invalid.');
+  }
   const graph = validateWorkflowGraph(plan, skills, assignment);
   errors.push(...graph.errors);
   if (errors.length) return { errors: Array.from(new Set(errors)), warnings: graph.warnings };
 
   const selected = new Map(assignment.selectedSkills.map((reference) => [reference.skillId, reference]));
-  const incoming = new Set(plan.edges.map((edge) => edge.to));
+  const loopBackEdges = boundedLoopBackEdgeKeys(plan);
+  const incoming = new Set(plan.edges.filter((edge) => !loopBackEdges.has(`${edge.from}->${edge.to}`)).map((edge) => edge.to));
   const timestamp = new Date().toISOString();
   const runId = `run_${crypto.randomUUID()}`;
+  const approvedRoot = canonicalWorkspacePath(assignment.rootPath);
+  const compiledHarness: HarnessPolicy = {
+    ...structuredClone(plan.harness),
+    sandboxMode: assignment.permissions.sandboxMode,
+    allowedTools: [...assignment.permissions.allowedTools],
+    allowedWorkspacePaths: [approvedRoot],
+    requireApprovalForDestructiveActions: assignment.permissions.requireApprovalForDestructiveActions
+  };
   const compiledWorkflow: CompiledWorkflow = {
     schemaVersion: COMPILED_WORKFLOW_SCHEMA_VERSION,
     sourcePlanId: plan.id,
@@ -96,7 +183,8 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
     workflowVersion: assignment.workflowVersion,
     assignmentId: assignment.id,
     projectId: assignment.projectId,
-    rootPath: assignment.rootPath,
+    rootPath: approvedRoot,
+    assignmentInputs: structuredClone(assignment.inputOverrides),
     entryNodeIds: plan.nodes.filter((node) => !incoming.has(node.id)).map((node) => node.id),
     nodes: plan.nodes.map((node) => ({
       id: node.id,
@@ -110,14 +198,11 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
       requiresApproval: node.requiresApproval
     })),
     edges: plan.edges.map((edge) => ({ ...edge })),
-    harness: structuredClone(plan.harness),
+    harness: compiledHarness,
     maxLoopIterations: plan.harness.maxLoopIterations,
     compiledAt: timestamp
   };
-  return {
-    errors: [],
-    warnings: graph.warnings,
-    run: {
+  const run: WorkflowRun = {
       id: runId,
       schemaVersion: RUN_SCHEMA_VERSION,
       userId,
@@ -126,13 +211,22 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
       workflowVersion: assignment.workflowVersion,
       assignmentId: assignment.id,
       sourcePlanId: plan.id,
-      rootPath: assignment.rootPath,
+      rootPath: approvedRoot,
       status: 'compiled',
       compiledWorkflow,
-      nodeRuns: compiledWorkflow.nodes.map((node) => ({ nodeId: node.id, taskId: `${runId}:${node.id}`, status: 'pending', attempt: 0 })),
+      nodeRuns: compiledWorkflow.nodes.map((node) => ({ nodeId: node.id, taskId: `${runId}:${node.id}`, status: 'pending', attempt: 0, iteration: 0, artifactIds: [] })),
+      edgeRuns: compiledWorkflow.edges.map((edge, edgeIndex) => ({ edgeIndex, from: edge.from, to: edge.to, condition: edge.condition?.trim() ?? '', status: 'pending', traversalCount: 0 })),
+      loopIterations: {},
+      artifacts: [],
+      events: [],
       createdAt: timestamp,
       updatedAt: timestamp
-    }
+  };
+  appendRunEvent(run, { type: 'run.compiled', timestamp, message: 'Approved assignment compiled into a durable run.' });
+  return {
+    errors: [],
+    warnings: graph.warnings,
+    run
   };
 }
 
@@ -141,8 +235,28 @@ export function validateWorkflowRun(value: WorkflowRun): string[] {
   if (!value.id?.startsWith('run_')) errors.push('Run id is invalid.');
   if (value.schemaVersion !== RUN_SCHEMA_VERSION) errors.push('Run schema version is invalid.');
   if (!value.userId || !value.projectId || !value.workflowId || !value.assignmentId || !value.sourcePlanId) errors.push('Run identity is incomplete.');
+  if (!isWithinWorkspaceRoot(value.rootPath, value.compiledWorkflow.rootPath) || !isWithinWorkspaceRoot(value.compiledWorkflow.rootPath, value.rootPath)) errors.push('Run root does not match its compiled project root.');
+  try { assertRuntimeWorkspaceBoundary(value.compiledWorkflow.rootPath, value.compiledWorkflow.harness); }
+  catch (error) { errors.push(error instanceof Error ? error.message : 'Compiled runtime workspace boundary is invalid.'); }
   if (!['compiled', 'running', 'paused', 'completed', 'failed', 'cancelled'].includes(value.status)) errors.push('Run status is invalid.');
   if (value.compiledWorkflow.nodes.length !== value.nodeRuns.length) errors.push('Every compiled node requires a node-run record.');
+  if (!value.compiledWorkflow.assignmentInputs || typeof value.compiledWorkflow.assignmentInputs !== 'object' || Array.isArray(value.compiledWorkflow.assignmentInputs)) errors.push('Compiled assignment inputs are invalid.');
+  if (value.compiledWorkflow.edges.length !== value.edgeRuns.length) errors.push('Every compiled edge requires an edge-run record.');
   if (value.compiledWorkflow.maxLoopIterations < 1) errors.push('Compiled loop limit must be positive.');
+  const compiledIds = new Set(value.compiledWorkflow.nodes.map((node) => node.id));
+  const nodeRunIds = new Set(value.nodeRuns.map((node) => node.nodeId));
+  if (compiledIds.size !== value.compiledWorkflow.nodes.length || nodeRunIds.size !== value.nodeRuns.length) errors.push('Run node identities must be unique.');
+  if ([...compiledIds].some((id) => !nodeRunIds.has(id))) errors.push('Every compiled node must have a matching node run.');
+  if (value.nodeRuns.some((node) => !['pending', 'running', 'waiting-approval', 'completed', 'failed', 'skipped'].includes(node.status))) errors.push('Node run status is invalid.');
+  if (value.nodeRuns.some((node) => !Number.isInteger(node.attempt) || node.attempt < 0)) errors.push('Node attempts must be non-negative integers.');
+  if (value.nodeRuns.some((node) => !Number.isInteger(node.iteration) || node.iteration < 0)) errors.push('Node iterations must be non-negative integers.');
+  if (value.nodeRuns.some((node) => !Array.isArray(node.artifactIds))) errors.push('Node artifact references are invalid.');
+  if (value.edgeRuns.some((edge) => !['pending', 'selected', 'rejected'].includes(edge.status) || !Number.isInteger(edge.traversalCount) || edge.traversalCount < 0)) errors.push('Edge run state is invalid.');
+  if (Object.values(value.loopIterations).some((count) => !Number.isInteger(count) || count < 0 || count > value.compiledWorkflow.maxLoopIterations)) errors.push('Loop iteration state is invalid.');
+  if (!Array.isArray(value.artifacts) || value.artifacts.some((artifact) => artifact.runId !== value.id || !compiledIds.has(artifact.nodeId) || !artifact.id || !artifact.path || artifact.rootPath !== value.rootPath)) errors.push('Run artifacts are invalid.');
+  if (!Array.isArray(value.events) || value.events.some((event, index) => event.runId !== value.id || event.sequence !== index + 1 || event.id !== `${value.id}:event:${index + 1}` || !event.timestamp || !event.message)) errors.push('Run event journal is invalid.');
+  const artifactIds = new Set(value.artifacts.map((artifact) => artifact.id));
+  if (value.nodeRuns.some((node) => node.artifactIds.some((id) => !artifactIds.has(id)))) errors.push('Node references an unavailable run artifact.');
+  if (value.nodeRuns.filter((node) => node.status === 'running' || node.status === 'waiting-approval').length > 1) errors.push('Sequential runs cannot have more than one active node.');
   return errors;
 }

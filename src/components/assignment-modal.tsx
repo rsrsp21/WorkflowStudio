@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import type { WorkflowPlan } from '@/src/domain/models';
+import { workflowExternalInputKeys, type WorkflowPlan } from '@/src/domain/models';
 import type { Project, ProjectFolderInspection, ProjectWorkflow, Skill } from '@/src/domain/workspace';
 
 function splitValues(value: string) {
@@ -31,8 +31,18 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [referenceTime, setReferenceTime] = useState(0);
+  const externalInputs = useMemo(() => workflowExternalInputKeys(workflow), [workflow]);
 
   useEffect(() => { const timer = window.setTimeout(() => setReferenceTime(Date.now()), 0); return () => window.clearTimeout(timer); }, []);
+
+  function selectProject(nextProject: Project) {
+    setProject(nextProject);
+    setOverrides((current) => {
+      const values = inputOverrides(current);
+      for (const key of externalInputs) if (!values[key]) values[key] = nextProject.rootPath;
+      return Object.entries(values).map(([key, value]) => `${key}=${value}`).join('\n');
+    });
+  }
 
   const eligibleSkills = useMemo(() => skills.filter((skill) => skill.status === 'published' && (
     skill.scope.kind === 'global' || skill.scope.kind === 'workflow' && skill.scope.workflowId === workflow.id || skill.scope.kind === 'project' && skill.scope.projectId === project?.id
@@ -76,7 +86,7 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
       const response = await fetch('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, rootPath: inspection.rootPath }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || result.errors?.[0]);
-      setProject(result.project);
+      selectProject(result.project);
     } catch (caught) { setError(caught instanceof Error ? caught.message : 'Project could not be selected.'); }
     finally { setBusy(false); }
   }
@@ -116,12 +126,12 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
       <label htmlFor="assignment-project-name">Project name</label><input id="assignment-project-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Policy workspace" />
       <label htmlFor="assignment-project-root">Project root</label><div className="inline-control"><input id="assignment-project-root" value={rootPath} onChange={(event) => { setRootPath(event.target.value); setInspection(null); }} placeholder="C:\\projects\\policy-docs" /><button className="dash-button secondary" type="button" disabled={busy || !rootPath.trim()} onClick={() => void inspect()}>Inspect</button></div>
       <button className="text-button" type="button" onClick={() => void autofillAppFolder()}>Autofill with this app folder</button>
-      {projects.length > 0 && <div className="assignment-recent"><strong>Saved projects</strong>{projects.filter((item) => item.status === 'active').map((item) => <button type="button" key={item.id} onClick={() => setProject(item)}><span>{item.name}</span><small>{item.rootPath}</small></button>)}</div>}
+      {projects.length > 0 && <div className="assignment-recent"><strong>Saved projects</strong>{projects.filter((item) => item.status === 'active').map((item) => <button type="button" key={item.id} onClick={() => selectProject(item)}><span>{item.name}</span><small>{item.rootPath}</small></button>)}</div>}
     </div><aside>{inspection ? <><strong>{inspection.workspaceKind === 'repository' ? 'Repository detected' : inspection.workspaceKind === 'empty' ? 'Empty project folder' : 'Existing workspace'}</strong><code>{inspection.rootPath}</code><p>{inspection.entryCount} entries · inspection was read-only</p><button className="dash-button primary" type="button" disabled={busy || !name.trim()} onClick={() => void confirmProject()}>Continue to configuration</button></> : <><strong>No project selected</strong><p>The root path is stored on the assignment, not on the reusable workflow.</p></>}</aside></div> : <div className="assignment-config">
       <section><div className="assignment-project-summary"><div><strong>{project.name}</strong><code>{project.rootPath}</code></div><button className="text-button" type="button" onClick={() => setProject(null)}>Change project</button></div>
         <h3>Skills and pinned versions</h3><p className="field-help">Only active published versions can be selected. Order is preserved on this assignment.</p>
         <div className="assignment-skills">{eligibleSkills.map((skill) => { const index = selectedIds.indexOf(skill.id); return <div key={skill.id} className={index >= 0 ? 'selected' : ''}><label><input type="checkbox" checked={index >= 0} onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, skill.id] : current.filter((id) => id !== skill.id))} /><span><strong>{skill.name}</strong><small>v{skill.version} · {skill.estimatedContextTokens.toLocaleString()} tokens · {skill.compatibility.join(', ')}</small></span></label>{index >= 0 && <span><button type="button" aria-label={`Move ${skill.name} up`} disabled={index === 0} onClick={() => move(skill.id, -1)}>↑</button><button type="button" aria-label={`Move ${skill.name} down`} disabled={index === selectedIds.length - 1} onClick={() => move(skill.id, 1)}>↓</button></span>}</div>; })}</div>
-      </section><aside><h3>Assignment controls</h3><label htmlFor="assignment-sandbox">Sandbox</label><select id="assignment-sandbox" value={sandboxMode} onChange={(event) => setSandboxMode(event.target.value as typeof sandboxMode)}><option value="read-only">Read-only</option><option value="workspace">Workspace write</option><option value="isolated">Isolated</option></select><label htmlFor="assignment-tools">Allowed tools / permissions</label><textarea id="assignment-tools" rows={3} value={tools} onChange={(event) => setTools(event.target.value)} placeholder="One tool or permission per line" /><label htmlFor="assignment-inputs">Input overrides</label><textarea id="assignment-inputs" rows={3} value={overrides} onChange={(event) => setOverrides(event.target.value)} placeholder="reportFormat=markdown" /><label className="approval-check"><input type="checkbox" checked={approvalRequired} onChange={(event) => setApprovalRequired(event.target.checked)} />Approve destructive actions</label>
+      </section><aside><h3>Assignment controls</h3><label htmlFor="assignment-sandbox">Sandbox</label><select id="assignment-sandbox" value={sandboxMode} onChange={(event) => setSandboxMode(event.target.value as typeof sandboxMode)}><option value="read-only">Read-only</option><option value="workspace">Workspace write</option><option value="isolated">Isolated</option></select><label htmlFor="assignment-tools">Allowed tools / permissions</label><textarea id="assignment-tools" rows={3} value={tools} onChange={(event) => setTools(event.target.value)} placeholder="One tool or permission per line" /><label htmlFor="assignment-inputs">Assignment inputs</label><textarea id="assignment-inputs" rows={Math.max(3, externalInputs.length)} value={overrides} onChange={(event) => setOverrides(event.target.value)} placeholder={externalInputs.length ? externalInputs.map((key) => `${key}=${project.rootPath}`).join('\n') : 'reportFormat=markdown'} />{externalInputs.length > 0 && <p className="field-help">Required source inputs are autofilled with the selected project root. Change a value when a source lives elsewhere inside the approved root.</p>}<label className="approval-check"><input type="checkbox" checked={approvalRequired} onChange={(event) => setApprovalRequired(event.target.checked)} />Approve destructive actions</label>
         <div className="assignment-cost"><strong>{contextTokens.toLocaleString()} estimated tokens</strong><span>{selected.length} selected skill{selected.length === 1 ? '' : 's'}</span></div>
         {(missingPermissions.length > 0 || stale.length > 0 || overlappingTriggers.length > 0 || contextTokens > 8000) && <div className="validation-summary warning"><strong>Review configuration</strong>{missingPermissions.length > 0 && <p>Missing permissions: {missingPermissions.join(', ')}</p>}{stale.length > 0 && <p>Stale skills: {stale.map((skill) => skill.name).join(', ')}</p>}{overlappingTriggers.length > 0 && <p>Overlapping triggers: {overlappingTriggers.join(', ')}</p>}{contextTokens > 8000 && <p>Combined context cost is high.</p>}</div>}
         <button className="dash-button primary assignment-submit" type="button" disabled={busy || missingPermissions.length > 0} onClick={() => void createAssignment()}>{busy ? 'Creating assignment…' : 'Create assignment and review graph'}</button>

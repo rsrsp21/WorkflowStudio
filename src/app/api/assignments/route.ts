@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { getRequestUser } from '@/src/auth/auth';
-import { validateWorkflowGraph, validateWorkflowPlan } from '@/src/domain/models';
+import { validateWorkflowGraph, validateWorkflowPlan, workflowExternalInputKeys } from '@/src/domain/models';
 import {
   createProjectWorkflow,
   createWorkflow,
@@ -26,8 +26,8 @@ async function catalog() {
 async function ensureWorkflowDefinition(userId: string, workflowId: string) {
   if (planStore.ownerId(workflowId) !== userId) return null;
   const existing = (await stores.workflows.readAll()).find((workflow) => workflow.id === workflowId);
-  if (existing) return existing;
   const plan = planStore.readAll(userId).find((candidate) => candidate.id === workflowId);
+  if (existing) return existing;
   if (!plan) return null;
   const skills = await stores.skills.readAll();
   const definition = createWorkflow({
@@ -37,7 +37,7 @@ async function ensureWorkflowDefinition(userId: string, workflowId: string) {
     domain: plan.domain ?? 'General',
     version: plan.version ?? 1,
     status: plan.status === 'approved' ? 'published' : 'draft',
-    requiredInputs: Array.from(new Set(plan.nodes.flatMap((node) => node.inputKeys))),
+    requiredInputs: workflowExternalInputKeys(plan),
     outputs: Array.from(new Set(plan.nodes.flatMap((node) => node.outputKeys))),
     defaultSkillVersions: Array.from(new Set(plan.nodes.flatMap((node) => node.skillIds))).flatMap((skillId) => {
       const skill = skills.find((candidate) => candidate.id === skillId);
@@ -77,6 +77,8 @@ export async function POST(request: Request) {
   const currentCatalog = await catalog();
   const project = currentCatalog.projects.find((candidate) => candidate.id === body.projectId);
   if (!project || !workflow) return NextResponse.json({ errors: ['Project or reusable workflow was not found.'] }, { status: 404 });
+  const sourcePlan = planStore.readAll(user.id).find((plan) => plan.id === workflow.id);
+  const requiredInputs = sourcePlan ? workflowExternalInputKeys(sourcePlan) : workflow.requiredInputs;
   const selectedSkills = (body.selectedSkillIds ?? []).flatMap((id) => {
     const skill = currentCatalog.skills.find((candidate) => candidate.id === id && candidate.status === 'published');
     return skill ? [skill] : [];
@@ -88,7 +90,10 @@ export async function POST(request: Request) {
     project,
     workflow,
     selectedSkills,
-    inputOverrides: body.inputOverrides,
+    inputOverrides: {
+      ...Object.fromEntries(requiredInputs.map((key) => [key, project.rootPath])),
+      ...(body.inputOverrides ?? {})
+    },
     permissions: { ...body.permissions, allowedWorkspacePaths: body.permissions?.allowedWorkspacePaths ?? [project.rootPath] }
   });
   const errors = validateProjectWorkflow(assignment, currentCatalog);

@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { CodexCliAdapter } from '@/src/adapters/codex-cli-adapter';
+import type { CodexFocusedTaskRequest } from '@/src/adapters/codex-adapter';
+import { buildFocusedTaskPrompt } from '@/src/adapters/focused-task';
+
+function focusedRequest(): CodexFocusedTaskRequest {
+  return {
+    runId: 'run-1', taskId: 'task-1', sourcePlanId: 'plan-1', workflowId: 'workflow-1', workflowVersion: 2,
+    assignmentId: 'assignment-1', projectId: 'project-1', nodeId: 'node-1', nodeName: 'Inspect files', nodeType: 'codex',
+    prompt: 'Inspect only the selected project files.', workspacePath: 'C:\\projects\\demo', input: { inventory: ['a.ts'] }, outputKeys: ['findings'], edgeConditions: [], skills: [],
+    harness: { sandboxMode: 'read-only', maxRetries: 1, maxLoopIterations: 3, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: ['C:\\projects\\demo'], requireApprovalForDestructiveActions: true }
+  };
+}
 
 describe('planning execution boundary', () => {
-  it('cannot run a focused execution task through the planning adapter', async () => {
-    const adapter = new CodexCliAdapter();
-    await expect(adapter.runFocusedTask({ runId: 'run-1', taskId: 'task-1', prompt: 'Modify files.', workspacePath: 'C:\\projects\\demo' })).rejects.toThrow('not configured in the planning adapter');
+  it('builds focused execution context without accepting the planning prompt', () => {
+    const request = focusedRequest();
+    const prompt = buildFocusedTaskPrompt(request);
+    expect(prompt).toContain(request.prompt);
+    expect(prompt).toContain(request.runId);
+    expect(prompt).toContain(request.assignmentId);
+    expect(prompt).toContain('Do not request, reconstruct, or use the original workflow planning prompt');
+    expect(prompt).not.toContain('Long private planning request');
+    expect('planningPrompt' in request).toBe(false);
   });
 });

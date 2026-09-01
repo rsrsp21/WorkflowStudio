@@ -181,6 +181,33 @@ function reachableFrom(entryIds: string[], edges: WorkflowEdge[]): Set<string> {
   return reachable;
 }
 
+function edgeKey(edge: Pick<WorkflowEdge, 'from' | 'to'>): string {
+  return `${edge.from}->${edge.to}`;
+}
+
+function pathExists(from: string, to: string, edges: WorkflowEdge[], excluded?: WorkflowEdge): boolean {
+  const queue = [from];
+  const visited = new Set<string>();
+  while (queue.length) {
+    const current = queue.shift() as string;
+    if (current === to) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    queue.push(...edges.filter((edge) => edge !== excluded && edge.from === current).map((edge) => edge.to));
+  }
+  return false;
+}
+
+export function boundedLoopBackEdgeKeys(plan: Pick<WorkflowPlan, 'nodes' | 'edges'>): Set<string> {
+  const nodes = new Map(plan.nodes.map((node) => [node.id, node]));
+  return new Set(plan.edges.filter((edge) => nodes.get(edge.from)?.type === 'loop' && pathExists(edge.to, edge.from, plan.edges, edge)).map(edgeKey));
+}
+
+export function workflowExternalInputKeys(plan: Pick<WorkflowPlan, 'nodes'>): string[] {
+  const produced = new Set(plan.nodes.flatMap((node) => node.outputKeys));
+  return Array.from(new Set(plan.nodes.flatMap((node) => node.inputKeys).filter((key) => !produced.has(key))));
+}
+
 function hasUnboundedCycle(plan: WorkflowPlan): boolean {
   const visiting = new Set<string>();
   const visited = new Set<string>();
@@ -212,38 +239,47 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
   const incoming = new Map(plan.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(plan.nodes.map((node) => [node.id, 0]));
   const edgeKeys = new Set<string>();
+  const loopBackEdges = boundedLoopBackEdgeKeys(plan);
   for (const edge of plan.edges) {
     const key = `${edge.from}->${edge.to}`;
     if (edge.from === edge.to) errors.push(`Self connection is not allowed: ${edge.from}.`);
     if (edgeKeys.has(key)) errors.push(`Connection is duplicated: ${key}.`);
     edgeKeys.add(key);
-    incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
+    if (!loopBackEdges.has(key)) incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
     outgoing.set(edge.from, (outgoing.get(edge.from) ?? 0) + 1);
   }
 
   const entries = plan.nodes.filter((node) => (incoming.get(node.id) ?? 0) === 0).map((node) => node.id);
   if (!entries.length && plan.nodes.length) errors.push('Graph has no entry node.');
   if (entries.length > 1) warnings.push(`Graph has ${entries.length} entry nodes; confirm that parallel starts are intentional.`);
-  const reachable = reachableFrom(entries, plan.edges);
+  const forwardEdges = plan.edges.filter((edge) => !loopBackEdges.has(edgeKey(edge)));
+  const reachable = entries.length ? reachableFrom(entries, plan.edges) : new Set<string>();
+  const externalInputs = new Set(workflowExternalInputKeys(plan));
+  if (assignment) {
+    for (const key of externalInputs) if (!assignment.inputOverrides[key]?.trim()) errors.push(`Assignment input is required: ${key}.`);
+  }
   for (const node of plan.nodes) {
-    if (!reachable.has(node.id)) errors.push(`Node is unreachable: ${node.name}.`);
+    if (entries.length && !reachable.has(node.id)) errors.push(`Node is unreachable: ${node.name}.`);
     if (EXECUTABLE_NODE_TYPES.has(node.type) && !node.prompt.trim()) errors.push(`Node instructions are required: ${node.name}.`);
     if (!TERMINAL_NODE_TYPES.has(node.type) && (outgoing.get(node.id) ?? 0) === 0) errors.push(`Workflow path is incomplete after: ${node.name}.`);
-    if ((incoming.get(node.id) ?? 0) > 0) {
-      const ancestors = new Set<string>();
-      const queue = plan.edges.filter((edge) => edge.to === node.id).map((edge) => edge.from);
-      while (queue.length) {
-        const ancestorId = queue.shift() as string;
-        if (ancestors.has(ancestorId)) continue;
-        ancestors.add(ancestorId);
-        queue.push(...plan.edges.filter((edge) => edge.to === ancestorId).map((edge) => edge.from));
-      }
-      const availableInputs = new Set(plan.nodes.filter((candidate) => ancestors.has(candidate.id)).flatMap((candidate) => candidate.outputKeys));
-      for (const inputKey of node.inputKeys) if (!availableInputs.has(inputKey)) errors.push(`Node ${node.name} is missing input: ${inputKey}.`);
+    const ancestors = new Set<string>();
+    const queue = forwardEdges.filter((edge) => edge.to === node.id).map((edge) => edge.from);
+    while (queue.length) {
+      const ancestorId = queue.shift() as string;
+      if (ancestors.has(ancestorId)) continue;
+      ancestors.add(ancestorId);
+      queue.push(...forwardEdges.filter((edge) => edge.to === ancestorId).map((edge) => edge.from));
     }
+    const availableInputs = new Set(plan.nodes.filter((candidate) => ancestors.has(candidate.id)).flatMap((candidate) => candidate.outputKeys));
+    const carriedInputs = new Set<string>();
+    for (const edge of plan.edges.filter((candidate) => candidate.to === node.id && loopBackEdges.has(edgeKey(candidate)))) {
+      const cycleReachable = reachableFrom([edge.to], forwardEdges);
+      for (const output of plan.nodes.filter((candidate) => cycleReachable.has(candidate.id) && pathExists(candidate.id, edge.from, forwardEdges)).flatMap((candidate) => candidate.outputKeys)) carriedInputs.add(output);
+    }
+    for (const inputKey of node.inputKeys) if (!availableInputs.has(inputKey) && !externalInputs.has(inputKey) && !carriedInputs.has(inputKey)) errors.push(`Node ${node.name} is missing input: ${inputKey}.`);
   }
-  if (!plan.nodes.some((node) => node.type === 'success' && reachable.has(node.id))) errors.push('Graph needs a reachable success node.');
-  if (!plan.nodes.some((node) => node.type === 'failure' && reachable.has(node.id))) errors.push('Graph needs a reachable failure node.');
+  if (entries.length && !plan.nodes.some((node) => node.type === 'success' && reachable.has(node.id))) errors.push('Graph needs a reachable success node.');
+  if (entries.length && !plan.nodes.some((node) => node.type === 'failure' && reachable.has(node.id))) errors.push('Graph needs a reachable failure node.');
   if (hasUnboundedCycle(plan)) errors.push('Graph contains a cycle outside a bounded loop node.');
 
   const selectedReferences = assignment?.selectedSkills ?? [];

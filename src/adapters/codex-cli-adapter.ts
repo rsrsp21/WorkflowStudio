@@ -4,7 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { validateWorkflowPlan, type WorkflowPlan } from '@/src/domain/models';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
-import type { CodexAdapter, CodexCliEvent, CodexFocusedTaskRequest } from './codex-adapter';
+import type { CodexAdapter, CodexCliEvent, CodexFocusedTaskRequest, CodexFocusedTaskResult } from './codex-adapter';
+import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
+import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary';
+
+export function buildFocusedTaskCliArgs(request: CodexFocusedTaskRequest, schemaFile: string, outputFile: string): string[] {
+  const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
+  return ['exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', boundary.sandbox, '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', boundary.rootPath, buildFocusedTaskPrompt(request)];
+}
 import { resolveCodexInvocation } from './codex-runtime';
 
 function failure(code: 'PROVIDER_FAILURE' | 'TIMEOUT' | 'MALFORMED_RESPONSE' | 'INVALID_PLAN', message: string, planningRequestId: string, planningThreadId?: string): PlanningResult {
@@ -121,5 +128,47 @@ export class CodexCliAdapter implements CodexAdapter {
     });
   }
 
-  async runFocusedTask(request: CodexFocusedTaskRequest): Promise<never> { void request; throw new Error('Focused Codex execution is not configured in the planning adapter.'); }
+  async runFocusedTask(request: CodexFocusedTaskRequest) {
+    const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'workflow-studio-task-'));
+    const outputFile = path.join(tempDirectory, 'last-message.txt');
+    const timeoutMs = Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000);
+    const schemaFile = path.join(process.cwd(), 'src', 'adapters', 'focused-task-response.schema.json');
+    const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
+    const cliArgs = buildFocusedTaskCliArgs(request, schemaFile, outputFile);
+    const { executable, args } = resolveCodexInvocation(cliArgs);
+    const codexHome = process.env.CODEX_HOME ?? path.join(process.cwd(), '.codex-runtime');
+
+    return new Promise<CodexFocusedTaskResult>((resolve, reject) => {
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const finish = async (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        await rm(tempDirectory, { recursive: true, force: true });
+        if (error) reject(error);
+      };
+      const child = spawn(executable, args, { cwd: boundary.rootPath, shell: false, windowsHide: true, env: { ...process.env, CODEX_HOME: codexHome } });
+      const timer = setTimeout(() => { child.kill(); void finish(new Error('Codex focused task timed out.')); }, timeoutMs);
+      child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      child.on('error', (error) => { clearTimeout(timer); void finish(new Error(`Could not start Codex CLI: ${error.message}`)); });
+      child.on('close', async (code) => {
+        clearTimeout(timer);
+        if (settled) return;
+        if (code !== 0) { await finish(new Error(stderr.trim() || `Codex CLI exited with code ${code ?? 'unknown'}.`)); return; }
+        let raw: string;
+        try { raw = (await readFile(outputFile, 'utf8')).trim(); } catch { await finish(new Error('Codex CLI did not produce a focused-task result.')); return; }
+        try {
+          const result = parseFocusedTaskMessage(raw, request, findThreadId(stdout));
+          settled = true;
+          await rm(tempDirectory, { recursive: true, force: true });
+          resolve(result);
+        } catch (error) {
+          await finish(error instanceof Error ? error : new Error('Codex focused-task response was invalid.'));
+        }
+      });
+      child.stdin.end();
+    });
+  }
 }

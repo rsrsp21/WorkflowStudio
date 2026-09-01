@@ -3,8 +3,11 @@ import path from 'node:path';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
 import type { CodexAdapter, CodexEvent, CodexFocusedTaskRequest } from './codex-adapter';
 import { buildPlanningPrompt, CodexCliAdapter, parsePlanningMessage } from './codex-cli-adapter';
+import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
 import { resolveCodexInvocation } from './codex-runtime';
+import focusedTaskResponseSchema from './focused-task-response.schema.json';
 import planningResponseSchema from './planning-response.schema.json';
+import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary';
 
 type JsonRpcId = number;
 
@@ -262,9 +265,85 @@ export class CodexAppServerAdapter implements CodexAdapter {
     }
   }
 
-  async runFocusedTask(request: CodexFocusedTaskRequest): Promise<never> {
-    void request;
-    throw new Error('Focused Codex execution is not configured in the planning adapter.');
+  async runFocusedTask(request: CodexFocusedTaskRequest) {
+    const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
+    const timeoutMs = Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000);
+    let providerThreadId: string | undefined;
+    let finalMessage = '';
+    let streamedMessage = '';
+    let completionResolve: (() => void) | undefined;
+    let completionReject: ((error: Error) => void) | undefined;
+    const completion = new Promise<void>((resolve, reject) => { completionResolve = resolve; completionReject = reject; });
+    const client = new CodexAppServerClient(
+      request.workspacePath,
+      (message) => {
+        const params = message.params ?? {};
+        if (message.method === 'item/agentMessage/delta' && typeof params.delta === 'string') streamedMessage += params.delta;
+        if (message.method === 'item/completed') {
+          const item = params.item as Record<string, unknown> | undefined;
+          if (item?.type === 'agentMessage' && typeof item.text === 'string') finalMessage = item.text;
+        }
+        if (message.method === 'turn/completed') {
+          const turn = params.turn as Record<string, unknown> | undefined;
+          if (turn?.status === 'completed') completionResolve?.();
+          else {
+            const error = turn?.error as Record<string, unknown> | undefined;
+            completionReject?.(new Error(typeof error?.message === 'string' ? error.message : `Codex focused turn ${String(turn?.status ?? 'failed')}.`));
+          }
+        }
+      },
+      () => undefined
+    );
+    const timer = setTimeout(() => {
+      client.stop();
+      completionReject?.(new Error('Codex focused task timed out.'));
+    }, timeoutMs);
+
+    try {
+      await client.initialize();
+      const permissionProfiles = await client.request<PermissionProfileListResult>('permissionProfile/list', {
+        cwd: boundary.rootPath
+      });
+      const requiredProfileId = boundary.writeAllowed ? ':workspace' : ':read-only';
+      const permissionProfile = permissionProfiles.data?.find((profile) => profile.id === requiredProfileId && profile.allowed !== false);
+      if (!permissionProfile?.id) throw new Error(`Codex App Server does not provide the required ${requiredProfileId} permission profile.`);
+      const threadResult = await client.request<{ thread?: { id?: string } }>('thread/start', {
+        cwd: boundary.rootPath,
+        runtimeWorkspaceRoots: [boundary.rootPath],
+        approvalPolicy: 'never',
+        permissions: permissionProfile.id,
+        sandbox: boundary.sandbox,
+        ephemeral: true,
+        serviceName: 'workflow_studio_execution'
+      });
+      providerThreadId = threadResult.thread?.id;
+      if (!providerThreadId) throw new Error('Codex App Server did not return a focused-task thread id.');
+      await client.request('turn/start', {
+        threadId: providerThreadId,
+        input: [{ type: 'text', text: buildFocusedTaskPrompt(request) }],
+        cwd: boundary.rootPath,
+        runtimeWorkspaceRoots: [boundary.rootPath],
+        approvalPolicy: 'never',
+        permissions: permissionProfile.id,
+        outputSchema: focusedTaskResponseSchema,
+        responsesapiClientMetadata: {
+          workflow_studio_run_id: request.runId,
+          workflow_studio_task_id: request.taskId,
+          workflow_studio_plan_id: request.sourcePlanId,
+          workflow_studio_workflow_id: request.workflowId,
+          workflow_studio_assignment_id: request.assignmentId,
+          workflow_studio_project_id: request.projectId,
+          workflow_studio_node_id: request.nodeId
+        }
+      });
+      await completion;
+      const raw = finalMessage.trim() || streamedMessage.trim();
+      if (!raw) throw new Error('Codex App Server completed without a focused-task result.');
+      return parseFocusedTaskMessage(raw, request, providerThreadId);
+    } finally {
+      clearTimeout(timer);
+      client.stop();
+    }
   }
 }
 
@@ -278,8 +357,8 @@ class CodexFallbackAdapter implements CodexAdapter {
     return this.fallback.createPlanningThread(request, onEvent);
   }
 
-  runFocusedTask(request: CodexFocusedTaskRequest): Promise<unknown> {
-    return this.primary.runFocusedTask(request);
+  async runFocusedTask(request: CodexFocusedTaskRequest) {
+    try { return await this.primary.runFocusedTask(request); } catch { return this.fallback.runFocusedTask(request); }
   }
 }
 

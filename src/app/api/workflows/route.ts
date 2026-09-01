@@ -2,7 +2,7 @@ import path from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { getRequestUser } from '@/src/auth/auth';
 import { materializeWorkflowSkillDrafts } from '@/src/domain/generated-skills';
-import { createWorkflowDraft, validateWorkflowPlan, validateWorkflowQuestionsResolved, type WorkflowDraftInput } from '@/src/domain/models';
+import { createWorkflowDraft, validateWorkflowPlan, validateWorkflowQuestionsResolved, workflowExternalInputKeys, type WorkflowDraftInput } from '@/src/domain/models';
 import { createSkill, createWorkflow, validateSkill } from '@/src/domain/workspace';
 import { discoverInstalledCodexSkills, installedSkillAsWorkspaceSkill } from '@/src/storage/codex-skill-catalog';
 import { WorkflowRepository } from '@/src/storage/workflow-repository';
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
       domain: materialized.plan.domain ?? 'General',
       version: materialized.plan.version ?? 1,
       status: materialized.plan.status === 'approved' ? 'published' : 'draft',
-      requiredInputs: Array.from(new Set(materialized.plan.nodes.flatMap((node) => node.inputKeys))),
+      requiredInputs: workflowExternalInputKeys(materialized.plan),
       outputs: Array.from(new Set(materialized.plan.nodes.flatMap((node) => node.outputKeys))),
       defaultSkillVersions: materialized.plan.nodes.flatMap((node) => node.skillIds).filter((id, index, all) => all.indexOf(id) === index).flatMap((skillId) => {
         const skill = [...availableSkills, ...createdSkills].find((candidate) => candidate.id === skillId);

@@ -311,6 +311,10 @@
 .run-heading { margin-bottom:20px; }
 .run-status { align-self:flex-start; padding:7px 10px; border:1px solid var(--border); border-radius:7px; font-size:8px; font-weight:800; }
 .run-status.compiled { border-color:color-mix(in srgb,var(--primary) 35%,var(--border)); background:var(--primary-soft); color:var(--primary); }
+.run-status.running { border-color:#3b82f666; background:#3b82f61a; color:#60a5fa; }
+.run-status.paused { border-color:#f59e0b66; background:#f59e0b17; color:#fbbf24; }
+.run-status.completed { border-color:#10b98166; background:#10b98117; color:#34d399; }
+.run-status.failed,.run-status.cancelled { border-color:#ef444466; background:#ef444417; color:#f87171; }
 .run-summary { display:grid; grid-template-columns:minmax(0,1fr) 280px; gap:16px; }
 .run-overview { display:grid; gap:16px; min-width:0; }
 .run-metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
@@ -335,7 +339,7 @@
 .compiled-node-list header strong { font-size:10px; }
 .compiled-node-list header small { color:var(--primary); font-size:7px; }
 .compiled-node-list p { margin:7px 0 10px; color:var(--muted); font-size:8px; line-height:1.5; }
-.compiled-node-list dl { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0; }
+.compiled-node-list dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(100px,1fr)); gap:8px; margin:0; }
 .compiled-node-list dd { margin:3px 0 0; overflow-wrap:anywhere; font-size:7px; }
 .run-sidebar { display:grid; align-content:start; gap:12px; }
 .run-sidebar > section { padding:18px; }
@@ -344,6 +348,33 @@
 .execution-lock strong { font-size:11px; }
 .execution-lock p { margin:7px 0 13px; color:var(--muted); font-size:8px; line-height:1.5; }
 .execution-lock .dash-button { width:100%; }
+.run-execution-error,.compiled-node-list .node-run-error { color:#f87171 !important; }
+.compiled-node-list > li.node-run-running { border-color:#3b82f680; }
+.compiled-node-list > li.node-run-completed { border-color:#10b98155; }
+.compiled-node-list > li.node-run-failed { border-color:#ef444466; }
+.route-decision-list { display:grid; gap:7px; margin:14px 0 0; padding:0; list-style:none; }
+.route-decision-list li { display:grid; grid-template-columns:minmax(0,1fr) 14px minmax(0,1fr) auto; align-items:center; gap:7px; padding:9px 10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-subtle); font:7px 'DM Mono',monospace; }
+.route-decision-list span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.route-decision-list b { color:var(--muted); }
+.route-decision-list small { color:var(--muted); font-size:7px; }
+.route-decision-list .edge-run-selected { border-color:#10b98155; }
+.route-decision-list .edge-run-selected small { color:#34d399; }
+.route-decision-list .edge-run-rejected { opacity:.58; }
+.node-run-summary { color:var(--text) !important; }
+.node-output { margin:8px 0 10px; padding:8px 10px; border:1px solid var(--border); border-radius:7px; background:var(--surface); }
+.node-output summary { cursor:pointer; color:var(--primary); font-size:7px; font-weight:700; }
+.node-output pre { max-height:220px; margin:9px 0 0; overflow:auto; color:var(--muted); font:7px/1.55 'DM Mono',monospace; white-space:pre-wrap; }
+.run-artifact-list,.run-event-list { display:grid; gap:7px; margin:14px 0 0; padding:0; list-style:none; }
+.run-artifact-list li { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-subtle); }
+.run-artifact-list div { display:grid; min-width:0; gap:4px; }
+.run-artifact-list strong { font-size:8px; }
+.run-artifact-list code { overflow:hidden; color:var(--muted); font-size:7px; text-overflow:ellipsis; white-space:nowrap; }
+.run-artifact-list small,.run-event-list small { color:var(--muted); font-size:7px; }
+.run-event-list li { display:grid; grid-template-columns:30px 1fr; gap:9px; align-items:start; padding:9px 10px; border-left:2px solid var(--primary); background:var(--surface-subtle); }
+.run-event-list li > span { color:var(--primary); font:700 7px 'DM Mono',monospace; }
+.run-event-list li > div { display:grid; gap:3px; }
+.run-event-list strong { font-size:8px; }
+.run-empty-state { margin:12px 0 0; color:var(--muted); font-size:8px; }
 .workflow-library:not(.phase3-library) { display:none; }
 .workflow-kind { color:var(--muted); font-size:8px; font-weight:700; }
 .workflow-domain { display:block; margin:10px 0 3px; color:var(--primary); font-size:8px; font-weight:700; }

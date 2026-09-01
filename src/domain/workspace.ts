@@ -393,6 +393,9 @@ export function validateProjectWorkflow(assignment: unknown, catalog: WorkspaceC
       for (const allowedPath of assignment.permissions.allowedWorkspacePaths) {
         if (!isPathWithinRoot(allowedPath, assignment.rootPath)) errors.push(`Allowed workspace path is outside the project root: ${allowedPath}.`);
       }
+      const onlyAllowedPath = assignment.permissions.allowedWorkspacePaths[0];
+      const exactRoot = Boolean(onlyAllowedPath) && isPathWithinRoot(onlyAllowedPath, assignment.rootPath) && isPathWithinRoot(assignment.rootPath, onlyAllowedPath);
+      if (assignment.permissions.allowedWorkspacePaths.length !== 1 || !exactRoot) errors.push('Project workflow workspace access must contain only its project root.');
     }
     if (typeof assignment.permissions.requireApprovalForDestructiveActions !== 'boolean') errors.push('Project workflow destructive-action approval policy must be a boolean.');
   }

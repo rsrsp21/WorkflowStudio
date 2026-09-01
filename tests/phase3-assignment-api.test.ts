@@ -51,6 +51,8 @@ describe('Phase 3 project workflow assignment API', () => {
     expect(first.assignment.selectedSkills).toEqual([{ skillId: secondSkill.id, version: 3 }, { skillId: firstSkill.id, version: 1 }]);
     expect(first.assignment.projectId).toBe(projectOne.id); expect(second.assignment.projectId).toBe(projectTwo.id);
     expect(first.assignment.workflowId).toBe(plan.id); expect(first.assignment.rootPath).toBe(projectOne.rootPath);
+    expect(first.assignment.inputOverrides).toEqual({ project: projectOne.rootPath });
+    expect(second.assignment.inputOverrides).toEqual({ project: projectTwo.rootPath });
     expect(await stores.workflows.readAll()).toEqual([originalDefinition]);
     const assignmentGraph = { ...structuredClone(plan), name: 'Project one tailored review' };
     const graphSaveResponse = await route.PATCH(new Request('http://localhost/api/assignments', { method: 'PATCH', headers, body: JSON.stringify({ id: first.assignment.id, graphOverride: assignmentGraph }) }));

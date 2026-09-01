@@ -14,10 +14,10 @@ Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [
 | --- | --- | --- |
 | Phase 1 | Complete | Foundation, typed workflow model, SQLite authentication and workflow ownership, public landing/auth routes, persistence, safe defaults, responsive shell, and build verification are complete. |
 | Phase 2 | Core complete | Structured multi-part planning, App Server/CLI adapters, streaming lifecycle, strict schemas, iterative open-question review, installed-skill matching, validation, and safety boundaries are complete. Electron packaging remains unverified on managed Windows devices. |
-| Phase 3 | Complete | Reusable workflow creation/deletion, isolated project assignments, routed graph/skill workspaces, generated and version-pinned skills, editable visual/readable graphs, and validated approval are implemented. |
-| Phase 4 | In progress | P4-T01 and P4-T02 are complete: approved assignments compile into durable runs and open a protected run-summary route. P4-T03 sequential execution is next. |
+| Phase 3 | Complete | Reusable workflow creation/deletion, isolated project assignments, routed graph/skill workspaces, generated and version-pinned skills, editable graphs, loop-aware validation, external-input autofill, and validated approval are implemented. |
+| Phase 4 | Complete | Approved assignments compile with external input values into durable runs, execute focused Codex tasks, select explicit routes, run bounded revision cycles, enforce exact project-root permissions, persist events/artifacts, and recover interrupted execution. |
 
-The current automated suite has 68 passing tests. Phases 1–3 are additionally verified by lint, TypeScript, and an optimized Next.js production build.
+The current automated suite has 88 passing tests. Phases 1–4 are additionally verified by lint, TypeScript, and an optimized Next.js production build.
 
 ## Current local run modes
 
