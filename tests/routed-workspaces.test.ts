@@ -1,0 +1,66 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+async function source(relativePath: string) {
+  return readFile(path.join(process.cwd(), relativePath), 'utf8');
+}
+
+describe('routed graph and skill workspaces', () => {
+  it('defines dedicated graph, registry, create, and edit pages', async () => {
+    const [graphRoute, skillsRoute, newSkillRoute, editSkillRoute] = await Promise.all([
+      source('src/app/workflows/[workflowId]/graph/page.tsx'),
+      source('src/app/skills/page.tsx'),
+      source('src/app/skills/new/page.tsx'),
+      source('src/app/skills/[skillId]/edit/page.tsx')
+    ]);
+
+    expect(graphRoute).toContain('WorkflowGraphPage');
+    expect(skillsRoute).toContain('SkillsPage');
+    expect(newSkillRoute).toContain('SkillEditorPage');
+    expect(editSkillRoute).toContain('skillId');
+  });
+
+  it('navigates from the dashboard instead of rendering embedded graph or skill editors', async () => {
+    const dashboard = await source('src/components/workflow-dashboard.tsx');
+
+    expect(dashboard).toContain('href={`/workflows/${encodeURIComponent(workflow.id)}/graph`}');
+    expect(dashboard).toContain('href="/skills"');
+    expect(dashboard).toContain('href="/skills/new"');
+    expect(dashboard).not.toContain('activeWorkflow ? <GraphEditor');
+    expect(dashboard).not.toContain('{skillForm && <SkillModal');
+  });
+
+  it('routes app back actions and logos to the studio instead of the landing page', async () => {
+    const [shell, dashboard, graph, skills, landing] = await Promise.all([
+      source('src/components/studio-page-shell.tsx'),
+      source('src/components/workflow-dashboard.tsx'),
+      source('src/components/workflow-graph-page.tsx'),
+      source('src/components/skills-page.tsx'),
+      source('src/app/page.tsx')
+    ]);
+
+    expect(shell).toContain('className="dash-brand" href="/studio"');
+    expect(dashboard).toContain('className="dash-brand" href="/studio"');
+    expect(graph).toContain("onBack={() => router.push('/studio')}");
+    expect(skills).toContain('className="text-button route-back" href="/studio"');
+    expect(landing.match(/className=\{styles\.brand\} href=\{user \? '\/studio' : '\/'\}/g)).toHaveLength(2);
+  });
+
+  it('uses one strong icon standard and gives authentication inputs examples', async () => {
+    const [globals, dashboard, landing, authForm] = await Promise.all([
+      source('src/app/globals.css'),
+      source('src/app/dashboard.css'),
+      source('src/app/landing.module.css'),
+      source('src/components/auth-form.tsx')
+    ]);
+
+    expect(globals).toContain('--icon-size:20px; --icon-stroke:2.4;');
+    expect(dashboard).toContain('width:var(--icon-size); height:var(--icon-size)');
+    expect(landing).toContain('.page svg { width:20px; height:20px;');
+    expect(landing).not.toMatch(/(?:navCta|promiseRow|stageRail|nodeIcon|howCopy)[^}]*svg[^}]*width:(?:12|14|15|18)px/);
+    expect(authForm).toContain('placeholder="e.g. Alex Morgan"');
+    expect(authForm).toContain('placeholder="you@company.com"');
+    expect(authForm).toContain("placeholder={isSignup ? 'At least 8 characters' : 'Enter your password'}");
+  });
+});
