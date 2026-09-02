@@ -7,6 +7,7 @@ import RunSummaryPage from '@/src/components/run-summary-page';
 import { compileWorkflowRun } from '@/src/domain/runtime';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
@@ -15,7 +16,7 @@ function compiledRun() {
   plan.planningPrompt = 'Private planning prompt that must not appear in compiled task UI.';
   const project = createProject({ id: 'ui-project', name: 'UI project', rootPath: 'C:\\projects\\ui', workspaceKind: 'workspace' });
   const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
-  const assignment = createProjectWorkflow({ id: 'ui-assignment', project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
+  const assignment = createProjectWorkflow({ id: 'ui-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
   const result = compileWorkflowRun('ui-user', plan, assignment, []);
   if (!result.run) throw new Error(result.errors.join(' '));
   return { run: result.run, planningPrompt: plan.planningPrompt };

@@ -34,6 +34,8 @@ export function buildCodexFocusedTaskRequest(task: FocusedNodeTask, skills: Skil
     workspacePath: task.context.rootPath,
     input: structuredClone(task.input),
     outputKeys: [...task.node.outputKeys],
+    outputSchemas: structuredClone(task.node.outputSchemas ?? {}),
+    requiredArtifacts: [...(task.node.requiredArtifacts ?? [])],
     edgeConditions: [...task.edgeConditions],
     skills: selectedSkills(task, skills),
     harness: {

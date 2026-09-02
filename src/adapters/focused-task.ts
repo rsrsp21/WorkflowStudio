@@ -31,7 +31,7 @@ export function buildFocusedTaskPrompt(request: CodexFocusedTaskRequest): string
     'Return only JSON matching the supplied output schema. Encode every output value as valid JSON text in outputs[].valueJson. Return each required output key exactly once and no extra output keys.',
     request.edgeConditions.length ? `Select exactly one outgoing condition and return its text unchanged in selectedCondition. Use __default__ only for the unconditional fallback route. Available conditions:\n${JSON.stringify(request.edgeConditions, null, 2)}` : 'Return an empty selectedCondition because this node has no conditional outgoing edges.',
     `Execution identity:\n${JSON.stringify(expectedTrace(request), null, 2)}`,
-    `Node:\n${JSON.stringify({ name: request.nodeName, type: request.nodeType, instructions: request.prompt, requiredOutputKeys: request.outputKeys }, null, 2)}`,
+    `Node:\n${JSON.stringify({ name: request.nodeName, type: request.nodeType, instructions: request.prompt, requiredOutputKeys: request.outputKeys, outputTypes: request.outputSchemas ?? {}, requiredArtifactLabels: request.requiredArtifacts ?? [] }, null, 2)}`,
     `Resolved prior outputs:\n${JSON.stringify(request.input, null, 2)}`,
     `Selected skills:\n${JSON.stringify(request.skills, null, 2)}`,
     `Workspace and harness:\n${JSON.stringify({ ...boundary, harness: request.harness }, null, 2)}`
@@ -65,6 +65,11 @@ export function parseFocusedTaskMessage(raw: string, request: CodexFocusedTaskRe
   }
   const missing = request.outputKeys.filter((key) => !Object.hasOwn(output, key));
   if (missing.length) throw new Error(`Focused node output is missing required keys: ${missing.join(', ')}.`);
+  for (const [key, expected] of Object.entries(request.outputSchemas ?? {})) {
+    const value = output[key];
+    const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    if (actual !== expected) throw new Error(`Focused node output ${key} must be ${expected}; received ${actual}.`);
+  }
   const selectedCondition = response.selectedCondition.trim();
   if (request.edgeConditions.length) {
     const matched = request.edgeConditions.find((condition) => condition.toLowerCase() === selectedCondition.toLowerCase());
@@ -78,6 +83,8 @@ export function parseFocusedTaskMessage(raw: string, request: CodexFocusedTaskRe
     sandboxMode: request.harness.sandboxMode,
     writeAllowed: boundary.writeAllowed
   }));
+  const missingArtifacts = (request.requiredArtifacts ?? []).filter((label) => !artifacts.some((artifact) => artifact.description.trim().toLowerCase() === label.trim().toLowerCase()));
+  if (missingArtifacts.length) throw new Error(`Focused node output is missing required artifacts: ${missingArtifacts.join(', ')}.`);
 
   return {
     output,

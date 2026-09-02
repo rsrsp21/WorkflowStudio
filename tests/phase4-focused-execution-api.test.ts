@@ -6,6 +6,7 @@ import type { CodexFocusedTaskRequest } from '@/src/adapters/codex-adapter';
 import { compileWorkflowRun } from '@/src/domain/runtime';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 let directory = '';
 
@@ -32,13 +33,19 @@ describe('Phase 4 focused execution API', () => {
     const session = createSession(user.id);
     const plan = structuredClone(STARTER_WORKFLOWS[0]);
     plan.planningPrompt = 'SECRET FULL PLANNING PROMPT';
+    plan.status = 'approved';
     const project = createProject({ id: 'focused-project', name: 'Focused project', rootPath: directory, workspaceKind: 'repository' });
     const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
-    const assignment = createProjectWorkflow({ id: 'focused-assignment', project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: directory }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory], requireApprovalForDestructiveActions: true } });
+    const assignment = createProjectWorkflow({ id: 'focused-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: directory }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory], requireApprovalForDestructiveActions: true } });
     const compiled = compileWorkflowRun(user.id, plan, assignment, []);
     if (!compiled.run) throw new Error(compiled.errors.join(' '));
     const { RunRepository } = await import('@/src/storage/run-repository');
     new RunRepository().upsert(user.id, compiled.run);
+    const { WorkflowRepository } = await import('@/src/storage/workflow-repository');
+    const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
+    new WorkflowRepository().upsert(user.id, plan);
+    const stores = createWorkspaceStores(directory);
+    await Promise.all([stores.projects.writeAll([project]), stores.workflows.writeAll([workflow]), stores.projectWorkflows.writeAll([assignment]), stores.skills.writeAll([])]);
 
     const requests: CodexFocusedTaskRequest[] = [];
     vi.doMock('@/src/adapters/codex-app-server-adapter', () => ({ createCodexPlanningAdapter: () => ({
@@ -50,7 +57,8 @@ describe('Phase 4 focused execution API', () => {
       })
     }) }));
     const route = await import('@/src/app/api/runs/[runId]/execute/route');
-    const response = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: { cookie: `workflow_studio_session=${session.token}` } }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    const executeHeaders = { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` };
+    const response = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'execute-node-once' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -62,5 +70,16 @@ describe('Phase 4 focused execution API', () => {
     expect(persisted?.nodeRuns[0]).toMatchObject({ status: 'completed', output: { result: { accepted: true } }, summary: 'Focused node completed.', providerThreadId: 'thread-focused-api', artifactIds: [`${compiled.run.id}:artifact:1`] });
     expect(persisted?.artifacts[0]).toMatchObject({ nodeId: plan.nodes[0].id, path: path.join(directory, 'focused-result.json'), rootPath: directory, writeAllowed: false });
     expect(persisted?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.completed', 'route.selected']);
+
+    const replayResponse = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'execute-node-once' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    expect(replayResponse.status).toBe(200);
+    expect(await replayResponse.json()).toMatchObject({ idempotentReplay: true, run: { id: compiled.run.id } });
+    expect(requests).toHaveLength(1);
+
+    await stores.projectWorkflows.upsert({ ...assignment, configurationVersion: 2, permissions: { ...assignment.permissions, allowedTools: ['read-file'] }, approval: { ...assignment.approval!, configurationVersion: 2 }, updatedAt: new Date().toISOString() });
+    const staleRunResponse = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'execute-after-config-change' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    expect(staleRunResponse.status).toBe(409);
+    expect((await staleRunResponse.json()).errors.join(' ')).toContain('older assignment configuration');
+    expect(requests).toHaveLength(1);
   }, 15000);
 });

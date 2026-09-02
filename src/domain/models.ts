@@ -2,6 +2,12 @@ export type WorkflowStatus = 'draft' | 'approved' | 'running' | 'paused' | 'comp
 import type { ProjectWorkflow, Skill } from './workspace';
 
 export type NodeType = 'agent' | 'codex' | 'tool' | 'validation' | 'approval' | 'loop' | 'success' | 'failure';
+export type WorkflowValueType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'null';
+
+export interface WorkflowCompletionContract {
+  requiredOutputKeys: string[];
+  requiredArtifacts: string[];
+}
 
 export interface HarnessPolicy {
   sandboxMode: 'workspace' | 'read-only' | 'isolated';
@@ -21,6 +27,8 @@ export interface WorkflowNode {
   skillIds: string[];
   inputKeys: string[];
   outputKeys: string[];
+  outputSchemas?: Record<string, WorkflowValueType>;
+  requiredArtifacts?: string[];
   retryLimit: number;
   requiresApproval: boolean;
 }
@@ -36,6 +44,12 @@ export interface WorkflowQuestionResponse {
   answer: string;
 }
 
+export interface WorkflowDefinitionApproval {
+  approvedAt: string;
+  approvedBy: { id: string; name: string; role: string };
+  workflowVersion: number;
+}
+
 export interface WorkflowPlan {
   id: string;
   schemaVersion: number;
@@ -49,7 +63,13 @@ export interface WorkflowPlan {
   constraints: string[];
   openQuestions: string[];
   questionResponses?: WorkflowQuestionResponse[];
+  planningLogs?: string[];
+  definitionApproval?: WorkflowDefinitionApproval;
+  lastMutationKey?: string;
+  lastMutationFingerprint?: string;
+  mutationReceipts?: Record<string, string>;
   completionCriteria: string[];
+  completionContract?: WorkflowCompletionContract;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   harness: HarnessPolicy;
@@ -87,7 +107,13 @@ export function createWorkflowDraft(input: WorkflowDraftInput): WorkflowPlan {
     constraints: input.constraints ?? [],
     openQuestions: input.openQuestions ?? [],
     questionResponses: input.questionResponses?.map((response) => ({ question: response.question.trim(), answer: response.answer.trim() })) ?? [],
+    planningLogs: input.planningLogs?.map((entry) => entry.trim()).filter(Boolean) ?? [],
+    definitionApproval: input.definitionApproval ? structuredClone(input.definitionApproval) : undefined,
+    lastMutationKey: input.lastMutationKey?.trim() || undefined,
+    lastMutationFingerprint: input.lastMutationFingerprint?.trim() || undefined,
+    mutationReceipts: input.mutationReceipts ? { ...input.mutationReceipts } : undefined,
     completionCriteria: input.completionCriteria ?? [],
+    completionContract: input.completionContract ? structuredClone(input.completionContract) : undefined,
     nodes: input.nodes ?? [],
     edges: input.edges ?? [],
     harness: { ...DEFAULT_HARNESS_POLICY, ...(input.harness ?? {}) },
@@ -103,25 +129,48 @@ export function validateWorkflowPlan(plan: unknown): string[] {
   const nodeTypes: NodeType[] = ['agent', 'codex', 'tool', 'validation', 'approval', 'loop', 'success', 'failure'];
   const statuses: WorkflowStatus[] = ['draft', 'approved', 'running', 'paused', 'completed', 'failed'];
   if (!value || typeof value !== 'object') return ['Workflow plan must be an object.'];
-  if (!value.id) errors.push('Workflow plan is missing an id.');
+  const validStringArray = (candidate: unknown): candidate is string[] => Array.isArray(candidate) && candidate.every((item) => typeof item === 'string' && item.trim());
+  const hasDuplicates = (items: string[]) => new Set(items).size !== items.length;
+  if (typeof value.id !== 'string' || !value.id.trim()) errors.push('Workflow plan is missing an id.');
   if (value.schemaVersion !== WORKFLOW_SCHEMA_VERSION) errors.push(`Unsupported workflow schema version: ${value.schemaVersion}.`);
-  if (!value.name?.trim()) errors.push('Workflow name is required.');
-  if (value.domain !== undefined && !value.domain.trim()) errors.push('Workflow domain cannot be empty.');
+  if (typeof value.name !== 'string' || !value.name.trim()) errors.push('Workflow name is required.');
+  if (typeof value.description !== 'string') errors.push('Workflow description must be a string.');
+  if (value.domain !== undefined && (typeof value.domain !== 'string' || !value.domain.trim())) errors.push('Workflow domain cannot be empty.');
   if (value.version !== undefined && (!Number.isInteger(value.version) || value.version < 1)) errors.push('Workflow version must be a positive integer.');
-  if (!value.planningPrompt?.trim()) errors.push('Planning prompt is required.');
-  if (!value.workspacePath?.trim()) errors.push('Workspace path is required.');
+  if (typeof value.planningPrompt !== 'string' || !value.planningPrompt.trim()) errors.push('Planning prompt is required.');
+  if (typeof value.workspacePath !== 'string' || !value.workspacePath.trim()) errors.push('Workspace path is required.');
+  if (!validStringArray(value.constraints)) errors.push('Workflow constraints must contain non-empty strings.');
+  if (!Array.isArray(value.openQuestions) || value.openQuestions.some((question) => typeof question !== 'string' || !question.trim())) errors.push('Open questions must contain non-empty strings.');
+  if (value.planningLogs !== undefined && (!Array.isArray(value.planningLogs) || value.planningLogs.some((entry) => typeof entry !== 'string' || !entry.trim()))) errors.push('Planning logs must contain non-empty strings.');
+  if (!validStringArray(value.completionCriteria)) errors.push('Completion criteria must contain non-empty strings.');
   if (!Array.isArray(value.nodes)) errors.push('Nodes must be an array.');
   if (!Array.isArray(value.edges)) errors.push('Edges must be an array.');
+  if (Array.isArray(value.nodes) && value.nodes.length > 500) errors.push('Workflow cannot contain more than 500 nodes.');
+  if (Array.isArray(value.edges) && value.edges.length > 2000) errors.push('Workflow cannot contain more than 2000 connections.');
+  if (value.lastMutationKey !== undefined && (typeof value.lastMutationKey !== 'string' || !value.lastMutationKey.trim() || value.lastMutationKey.length > 128)) errors.push('Workflow mutation key is invalid.');
+  if (value.lastMutationFingerprint !== undefined && (typeof value.lastMutationFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(value.lastMutationFingerprint))) errors.push('Workflow mutation fingerprint is invalid.');
+  if (value.mutationReceipts !== undefined && (!value.mutationReceipts || typeof value.mutationReceipts !== 'object' || Array.isArray(value.mutationReceipts) || Object.keys(value.mutationReceipts).length > 100 || Object.entries(value.mutationReceipts).some(([key, fingerprint]) => !key.trim() || key.length > 128 || !/^[a-f0-9]{64}$/.test(fingerprint)))) errors.push('Workflow mutation receipts are invalid.');
+  if (value.completionContract !== undefined) {
+    if (!value.completionContract || !validStringArray(value.completionContract.requiredOutputKeys) || !validStringArray(value.completionContract.requiredArtifacts) || hasDuplicates(value.completionContract.requiredOutputKeys ?? []) || hasDuplicates(value.completionContract.requiredArtifacts ?? [])) errors.push('Workflow completion contract is invalid.');
+  }
   if (value.questionResponses !== undefined && (!Array.isArray(value.questionResponses) || value.questionResponses.some((response) => !response || typeof response.question !== 'string' || !response.question.trim() || typeof response.answer !== 'string'))) errors.push('Question responses must contain a question and answer string.');
-  if (!value.harness) errors.push('Harness policy is required.');
-  if (value.status && !statuses.includes(value.status)) errors.push(`Unsupported workflow status: ${value.status}.`);
-  if (value.harness) {
+  if (value.definitionApproval !== undefined) {
+    const approval = value.definitionApproval;
+    if (!approval || typeof approval !== 'object' || typeof approval.approvedAt !== 'string' || Number.isNaN(Date.parse(approval.approvedAt)) || typeof approval.approvedBy?.id !== 'string' || !approval.approvedBy.id.trim() || typeof approval.approvedBy.name !== 'string' || !approval.approvedBy.name.trim() || typeof approval.approvedBy.role !== 'string' || !approval.approvedBy.role.trim() || !Number.isInteger(approval.workflowVersion) || approval.workflowVersion < 1) errors.push('Workflow definition approval metadata is invalid.');
+    if (value.status !== 'approved') errors.push('Only an approved workflow may retain definition approval metadata.');
+    if (approval?.workflowVersion !== value.version) errors.push('Workflow definition approval references a stale workflow version.');
+  }
+  if (!value.harness || typeof value.harness !== 'object') errors.push('Harness policy is required.');
+  if (typeof value.status !== 'string' || !statuses.includes(value.status as WorkflowStatus)) errors.push(`Unsupported workflow status: ${String(value.status)}.`);
+  if (value.harness && typeof value.harness === 'object') {
     if (!['workspace', 'read-only', 'isolated'].includes(value.harness.sandboxMode)) errors.push('Harness sandbox mode is invalid.');
-    if (!Number.isInteger(value.harness.maxRetries) || value.harness.maxRetries < 0) errors.push('Maximum retries must be a non-negative integer.');
-    if (!Number.isInteger(value.harness.maxLoopIterations) || value.harness.maxLoopIterations < 1) errors.push('Maximum loop iterations must be a positive integer.');
-    if (!Number.isInteger(value.harness.maxConcurrentNodes) || value.harness.maxConcurrentNodes < 1) errors.push('Maximum concurrency must be a positive integer.');
-    if (!Array.isArray(value.harness.allowedTools)) errors.push('Allowed tools must be an array.');
-    if (!Array.isArray(value.harness.allowedWorkspacePaths)) errors.push('Allowed workspace paths must be an array.');
+    if (!Number.isInteger(value.harness.maxRetries) || value.harness.maxRetries < 0 || value.harness.maxRetries > 10) errors.push('Maximum retries must be between 0 and 10.');
+    if (!Number.isInteger(value.harness.maxLoopIterations) || value.harness.maxLoopIterations < 1 || value.harness.maxLoopIterations > 100) errors.push('Maximum loop iterations must be between 1 and 100.');
+    if (!Number.isInteger(value.harness.maxConcurrentNodes) || value.harness.maxConcurrentNodes < 1 || value.harness.maxConcurrentNodes > 10) errors.push('Maximum concurrency must be between 1 and 10.');
+    if (!validStringArray(value.harness.allowedTools)) errors.push('Allowed tools must contain non-empty strings.');
+    else if (value.harness.allowedTools.length > 100 || hasDuplicates(value.harness.allowedTools)) errors.push('Allowed tools must be unique and cannot contain more than 100 entries.');
+    if (!Array.isArray(value.harness.allowedWorkspacePaths) || value.harness.allowedWorkspacePaths.some((item) => typeof item !== 'string' || !item.trim())) errors.push('Allowed workspace paths must contain strings.');
+    else if (hasDuplicates(value.harness.allowedWorkspacePaths)) errors.push('Allowed workspace paths must be unique.');
     if (typeof value.harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('Destructive-action approval policy must be a boolean.');
   }
   if (Array.isArray(value.nodes)) {
@@ -129,21 +178,27 @@ export function validateWorkflowPlan(plan: unknown): string[] {
     value.nodes.forEach((node, index) => {
       if (!node || typeof node !== 'object') { errors.push(`Node ${index + 1} must be an object.`); return; }
       const candidate = node as Partial<WorkflowNode>;
-      if (!candidate.id?.trim()) errors.push(`Node ${index + 1} is missing an id.`);
+      if (typeof candidate.id !== 'string' || !candidate.id.trim()) errors.push(`Node ${index + 1} is missing an id.`);
       else if (ids.has(candidate.id)) errors.push(`Node id is duplicated: ${candidate.id}.`);
       else ids.add(candidate.id);
-      if (!candidate.name?.trim()) errors.push(`Node ${candidate.id ?? index + 1} is missing a name.`);
+      if (typeof candidate.name !== 'string' || !candidate.name.trim()) errors.push(`Node ${candidate.id ?? index + 1} is missing a name.`);
       if (!nodeTypes.includes(candidate.type as NodeType)) errors.push(`Node ${candidate.id ?? index + 1} has an invalid type.`);
       if (typeof candidate.prompt !== 'string') errors.push(`Node ${candidate.id ?? index + 1} is missing a prompt.`);
-      if (!Array.isArray(candidate.skillIds) || !Array.isArray(candidate.inputKeys) || !Array.isArray(candidate.outputKeys)) errors.push(`Node ${candidate.id ?? index + 1} has invalid key or skill arrays.`);
-      if (!Number.isInteger(candidate.retryLimit) || (candidate.retryLimit as number) < 0) errors.push(`Node ${candidate.id ?? index + 1} has an invalid retry limit.`);
+      if (!validStringArray(candidate.skillIds) || !validStringArray(candidate.inputKeys) || !validStringArray(candidate.outputKeys)) errors.push(`Node ${candidate.id ?? index + 1} has invalid key or skill arrays.`);
+      else if (hasDuplicates(candidate.skillIds) || hasDuplicates(candidate.inputKeys) || hasDuplicates(candidate.outputKeys)) errors.push(`Node ${candidate.id ?? index + 1} has duplicate keys or skills.`);
+      if (candidate.outputSchemas !== undefined) {
+        const allowedTypes: WorkflowValueType[] = ['string', 'number', 'boolean', 'object', 'array', 'null'];
+        if (!candidate.outputSchemas || typeof candidate.outputSchemas !== 'object' || Array.isArray(candidate.outputSchemas) || Object.entries(candidate.outputSchemas).some(([key, type]) => !candidate.outputKeys?.includes(key) || !allowedTypes.includes(type))) errors.push(`Node ${candidate.id ?? index + 1} has invalid output schemas.`);
+      }
+      if (candidate.requiredArtifacts !== undefined && (!validStringArray(candidate.requiredArtifacts) || hasDuplicates(candidate.requiredArtifacts))) errors.push(`Node ${candidate.id ?? index + 1} has invalid required artifact labels.`);
+      if (!Number.isInteger(candidate.retryLimit) || (candidate.retryLimit as number) < 0 || (candidate.retryLimit as number) > 10) errors.push(`Node ${candidate.id ?? index + 1} retry limit must be between 0 and 10.`);
       if (typeof candidate.requiresApproval !== 'boolean') errors.push(`Node ${candidate.id ?? index + 1} has an invalid approval flag.`);
     });
     if (Array.isArray(value.edges)) value.edges.forEach((edge, index) => {
       if (!edge || typeof edge !== 'object') { errors.push(`Edge ${index + 1} must be an object.`); return; }
       const candidate = edge as Partial<WorkflowEdge>;
-      if (!candidate.from || !ids.has(candidate.from)) errors.push(`Edge ${index + 1} references an unknown source node.`);
-      if (!candidate.to || !ids.has(candidate.to)) errors.push(`Edge ${index + 1} references an unknown target node.`);
+      if (typeof candidate.from !== 'string' || !ids.has(candidate.from)) errors.push(`Edge ${index + 1} references an unknown source node.`);
+      if (typeof candidate.to !== 'string' || !ids.has(candidate.to)) errors.push(`Edge ${index + 1} references an unknown target node.`);
       if (candidate.condition !== undefined && typeof candidate.condition !== 'string') errors.push(`Edge ${index + 1} has an invalid condition.`);
     });
   }
@@ -211,21 +266,19 @@ export function workflowExternalInputKeys(plan: Pick<WorkflowPlan, 'nodes'>): st
 function hasUnboundedCycle(plan: WorkflowPlan): boolean {
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const path: string[] = [];
-  const nodes = new Map(plan.nodes.map((node) => [node.id, node]));
+  const boundedEdges = boundedLoopBackEdgeKeys(plan);
   const outgoing = new Map<string, string[]>();
-  for (const edge of plan.edges) outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
+  for (const edge of plan.edges) {
+    if (boundedEdges.has(edgeKey(edge))) continue;
+    outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
+  }
 
   function visit(id: string): boolean {
-    if (visiting.has(id)) {
-      const cycleStart = path.indexOf(id);
-      const cycle = path.slice(cycleStart);
-      return !cycle.some((nodeId) => nodes.get(nodeId)?.type === 'loop');
-    }
+    if (visiting.has(id)) return true;
     if (visited.has(id)) return false;
-    visiting.add(id); path.push(id);
+    visiting.add(id);
     for (const target of outgoing.get(id) ?? []) if (visit(target)) return true;
-    path.pop(); visiting.delete(id); visited.add(id);
+    visiting.delete(id); visited.add(id);
     return false;
   }
   return plan.nodes.some((node) => visit(node.id));
@@ -235,9 +288,25 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
   const errors = validateWorkflowPlan(plan);
   const warnings: string[] = [];
   if (errors.length) return { errors, warnings, reachableNodeIds: [] };
+  if (!plan.nodes.length) errors.push('Graph must contain at least one node.');
+  if (!plan.completionCriteria.length || plan.completionCriteria.some((criterion) => !criterion.trim())) errors.push('At least one non-empty completion criterion is required before approval.');
+  if (plan.completionContract) {
+    const declaredOutputs = new Set(plan.nodes.flatMap((node) => node.outputKeys));
+    const declaredArtifacts = new Set(plan.nodes.flatMap((node) => node.requiredArtifacts ?? []).map((label) => label.trim().toLowerCase()));
+    for (const key of plan.completionContract.requiredOutputKeys) if (!declaredOutputs.has(key)) errors.push(`Completion contract references an undeclared output: ${key}.`);
+    for (const label of plan.completionContract.requiredArtifacts) if (!declaredArtifacts.has(label.trim().toLowerCase())) errors.push(`Completion contract references an undeclared artifact: ${label}.`);
+  }
 
   const incoming = new Map(plan.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(plan.nodes.map((node) => [node.id, 0]));
+  const outputProducers = new Map<string, string>();
+  for (const node of plan.nodes) {
+    for (const key of node.outputKeys) {
+      const existingProducer = outputProducers.get(key);
+      if (existingProducer) errors.push(`Output key has multiple producers: ${key} (${existingProducer} and ${node.name}).`);
+      else outputProducers.set(key, node.name);
+    }
+  }
   const edgeKeys = new Set<string>();
   const loopBackEdges = boundedLoopBackEdgeKeys(plan);
   for (const edge of plan.edges) {
@@ -262,6 +331,7 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     if (entries.length && !reachable.has(node.id)) errors.push(`Node is unreachable: ${node.name}.`);
     if (EXECUTABLE_NODE_TYPES.has(node.type) && !node.prompt.trim()) errors.push(`Node instructions are required: ${node.name}.`);
     if (!TERMINAL_NODE_TYPES.has(node.type) && (outgoing.get(node.id) ?? 0) === 0) errors.push(`Workflow path is incomplete after: ${node.name}.`);
+    if (TERMINAL_NODE_TYPES.has(node.type) && (outgoing.get(node.id) ?? 0) > 0) errors.push(`Terminal node cannot have a continuation: ${node.name}.`);
     const ancestors = new Set<string>();
     const queue = forwardEdges.filter((edge) => edge.to === node.id).map((edge) => edge.from);
     while (queue.length) {
@@ -302,6 +372,8 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
       if (Date.now() - Date.parse(skill.updatedAt) > 180 * 24 * 60 * 60 * 1000) warnings.push(`${skill.name} has not been updated in more than 180 days.`);
     }
   }
+  const selectedContextTokens = selectedReferences.reduce((total, reference) => total + (skills.find((skill) => skill.id === reference.skillId && skill.version === reference.version)?.estimatedContextTokens ?? 0), 0);
+  if (selectedContextTokens > 100000) errors.push(`Selected skills exceed the 100,000-token context limit (${selectedContextTokens.toLocaleString()} tokens).`);
   const instructionOwners = new Map<string, string>();
   for (const skill of skills.filter((candidate) => selectedIds.has(candidate.id))) {
     const normalized = skill.instructions.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -309,6 +381,6 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     if (owner) warnings.push(`${skill.name} overlaps substantially with ${owner}.`);
     else instructionOwners.set(normalized, skill.name);
   }
-  if (!assignment) warnings.push('Choose a project and create an assignment before approval.');
+  if (!assignment) warnings.push('Choose a project and create an assignment before execution.');
   return { errors: Array.from(new Set(errors)), warnings: Array.from(new Set(warnings)), reachableNodeIds: Array.from(reachable) };
 }

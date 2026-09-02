@@ -1,5 +1,5 @@
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
-import type { HarnessPolicy, NodeType } from '@/src/domain/models';
+import type { HarnessPolicy, NodeType, WorkflowValueType } from '@/src/domain/models';
 
 export type CodexPlanningRequest = PlanningRequest;
 
@@ -19,6 +19,8 @@ export interface CodexFocusedTaskRequest {
   workspacePath: string;
   input: Record<string, unknown>;
   outputKeys: string[];
+  outputSchemas?: Record<string, WorkflowValueType>;
+  requiredArtifacts?: string[];
   edgeConditions: string[];
   skills: CodexFocusedSkill[];
   harness: HarnessPolicy;

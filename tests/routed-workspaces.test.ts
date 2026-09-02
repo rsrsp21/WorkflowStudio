@@ -26,7 +26,7 @@ describe('routed graph and skill workspaces', () => {
 
     expect(dashboard).toContain('href={`/workflows/${encodeURIComponent(workflow.id)}/graph`}');
     expect(dashboard).toContain('href="/skills"');
-    expect(dashboard).toContain('href="/skills/new"');
+    expect(dashboard).not.toContain('href="/skills/new"');
     expect(dashboard).not.toContain('activeWorkflow ? <GraphEditor');
     expect(dashboard).not.toContain('{skillForm && <SkillModal');
   });
@@ -43,7 +43,7 @@ describe('routed graph and skill workspaces', () => {
     expect(shell).toContain('className="dash-brand" href="/studio"');
     expect(dashboard).toContain('className="dash-brand" href="/studio"');
     expect(graph).toContain("onBack={() => router.push('/studio')}");
-    expect(skills).toContain('className="text-button route-back" href="/studio"');
+    expect(skills).toContain('<BackButton href="/studio">Studio</BackButton>');
     expect(landing.match(/className=\{styles\.brand\} href=\{user \? '\/studio' : '\/'\}/g)).toHaveLength(2);
   });
 
@@ -55,9 +55,9 @@ describe('routed graph and skill workspaces', () => {
       source('src/components/auth-form.tsx')
     ]);
 
-    expect(globals).toContain('--icon-size:20px; --icon-stroke:2.4;');
+    expect(globals).toContain('--icon-size:22px; --icon-stroke:2.3;');
     expect(dashboard).toContain('width:var(--icon-size); height:var(--icon-size)');
-    expect(landing).toContain('.page svg { width:20px; height:20px;');
+    expect(landing).toContain('.page svg { width:22px; height:22px;');
     expect(landing).not.toMatch(/(?:navCta|promiseRow|stageRail|nodeIcon|howCopy)[^}]*svg[^}]*width:(?:12|14|15|18)px/);
     expect(authForm).toContain('placeholder="e.g. Alex Morgan"');
     expect(authForm).toContain('placeholder="you@company.com"');

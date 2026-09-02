@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { Skill } from '@/src/domain/workspace';
 import StudioPageShell from './studio-page-shell';
+import BackButton from './back-button';
 
 type SkillForm = {
   id?: string; name: string; description: string; instructions: string; triggers: string; requiredContext: string;
@@ -57,7 +58,7 @@ export default function SkillEditorPage({ skillId, suggestedName = '', returnTo 
 
   const publishLabel = form.status === 'published' ? 'Save new version and publish' : 'Save and publish';
   return <StudioPageShell>
-    <section className="route-heading"><div><button className="text-button route-back" type="button" onClick={() => router.push(safeReturnTo)}>← Back</button><h1>{skillId ? `Edit ${form.name || 'skill'}` : 'Create skill'}</h1><p>{form.status === 'published' ? `Version ${form.version} is immutable. Saving creates version ${(form.version ?? 0) + 1}.` : returningToGraph ? 'Review this generated skill, then publish it so it can be selected for the assignment.' : 'Define the capability contract, metadata, permissions, and validation criteria.'}</p></div></section>
+    <section className="route-heading"><div><BackButton onClick={() => router.push(safeReturnTo)}>Back</BackButton><h1>{skillId ? `Edit ${form.name || 'skill'}` : 'Create skill'}</h1><p>{form.status === 'published' ? `Version ${form.version} is immutable. Saving creates version ${(form.version ?? 0) + 1}.` : returningToGraph ? 'Review this generated skill, then publish it so it can be selected for the assignment.' : 'Define the capability contract, metadata, permissions, and validation criteria.'}</p></div></section>
     {error && <p className="route-banner error">{error}</p>}
     {loading ? <div className="route-state"><strong>Loading skill…</strong></div> : <section className="skill-page-editor">
       <div className="skill-form">

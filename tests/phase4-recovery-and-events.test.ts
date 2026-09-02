@@ -6,6 +6,7 @@ import { compileWorkflowRun, hydrateWorkflowRun } from '@/src/domain/runtime';
 import { SequentialRuntime } from '@/src/domain/runtime-engine';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 let directory = '';
 
@@ -30,7 +31,7 @@ async function durableRun() {
   const plan = structuredClone(STARTER_WORKFLOWS[0]);
   const project = createProject({ id: 'recovery-project', name: 'Recovery', rootPath: directory, workspaceKind: 'workspace' });
   const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Testing', status: 'published' });
-  const assignment = createProjectWorkflow({ id: 'recovery-assignment', project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: directory }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory] } });
+  const assignment = createProjectWorkflow({ id: 'recovery-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: directory }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory] } });
   const result = compileWorkflowRun(user.id, plan, assignment, []);
   if (!result.run) throw new Error(result.errors.join(' '));
   const { RunRepository } = await import('@/src/storage/run-repository');

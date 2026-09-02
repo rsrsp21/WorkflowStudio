@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 let directory = '';
 
@@ -35,11 +36,13 @@ async function readyAssignment(userId: string, status: 'draft' | 'ready' = 'read
   plan.id = `phase4-plan-${status}`;
   plan.name = `Phase 4 ${status}`;
   plan.planningPrompt = 'This full planning prompt must never be copied into focused node tasks.';
+  plan.status = 'approved';
   plan.nodes = plan.nodes.map((node) => ({ ...node, id: node.id.replace(STARTER_WORKFLOWS[0].id, plan.id) }));
   plan.edges = plan.edges.map((edge) => ({ ...edge, from: edge.from.replace(STARTER_WORKFLOWS[0].id, plan.id), to: edge.to.replace(STARTER_WORKFLOWS[0].id, plan.id) }));
   const project = createProject({ id: `project-${status}`, name: 'Runtime project', rootPath: path.join(directory, 'project'), workspaceKind: 'empty' });
+  await mkdir(project.rootPath, { recursive: true });
   const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', version: plan.version ?? 1, status: 'published' });
-  const assignment = createProjectWorkflow({ id: `assignment-${status}`, project, workflow: definition, status, graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
+  const assignment = createProjectWorkflow({ id: `assignment-${status}`, project, workflow: definition, status, ...(status === 'ready' ? { approval: testAssignmentApproval(definition.version) } : {}), graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
   const { WorkflowRepository } = await import('@/src/storage/workflow-repository');
   const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
   new WorkflowRepository().upsert(userId, plan);
@@ -53,7 +56,8 @@ describe('Phase 4 approval-bound compilation', () => {
     const owner = await account('owner@example.com');
     const { plan, assignment, stores } = await readyAssignment(owner.user.id);
     const route = await import('@/src/app/api/runs/route');
-    const response = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify({ assignmentId: assignment.id }) }));
+    const compilePayload = { assignmentId: assignment.id, idempotencyKey: 'compile-once' };
+    const response = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify(compilePayload) }));
     const result = await response.json();
 
     expect(response.status).toBe(201);
@@ -64,8 +68,20 @@ describe('Phase 4 approval-bound compilation', () => {
     expect(result.run.nodeRuns).toHaveLength(plan.nodes.length);
     expect((await stores.projectWorkflows.readAll())[0].runIds).toEqual([result.run.id]);
 
+    const replayResponse = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify(compilePayload) }));
+    const replay = await replayResponse.json();
+    expect(replayResponse.status).toBe(200);
+    expect(replay).toMatchObject({ idempotentReplay: true, run: { id: result.run.id } });
+    expect((await stores.projectWorkflows.readAll())[0].runIds).toEqual([result.run.id]);
+
     const persisted = await route.GET(new NextRequest(`http://localhost/api/runs?id=${encodeURIComponent(result.run.id)}`, { headers: owner.headers }));
     expect((await persisted.json()).run.id).toBe(result.run.id);
+
+    const currentAssignment = (await stores.projectWorkflows.readAll())[0];
+    await stores.projectWorkflows.upsert({ ...currentAssignment, configurationVersion: 2, permissions: { ...currentAssignment.permissions, allowedTools: ['read-file'] }, approval: { ...currentAssignment.approval!, configurationVersion: 2 }, updatedAt: new Date().toISOString() });
+    const conflictingReplay = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify(compilePayload) }));
+    expect(conflictingReplay.status).toBe(409);
+    expect((await conflictingReplay.json()).errors.join(' ')).toContain('different approved assignment state');
   });
 
   it('rejects draft assignments and hides compiled runs from other users', async () => {
@@ -80,10 +96,20 @@ describe('Phase 4 approval-bound compilation', () => {
     const draft = await readyAssignment(owner.user.id, 'draft');
     const rejected = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify({ assignmentId: draft.assignment.id }) }));
     expect(rejected.status).toBe(400);
-    expect((await rejected.json()).errors.join(' ')).toContain('ready');
+    expect((await rejected.json()).errors.join(' ')).toContain('Approve the project assignment');
 
     const hidden = await route.GET(new NextRequest(`http://localhost/api/runs?id=${encodeURIComponent(compiledRun.id)}`, { headers: other.headers }));
     expect(hidden.status).toBe(404);
     expect((await (await route.GET(new NextRequest('http://localhost/api/runs', { headers: other.headers }))).json()).runs).toEqual([]);
+  });
+
+  it('rejects compilation when the approved project root was deleted', async () => {
+    const owner = await account('deleted-root@example.com');
+    const { assignment } = await readyAssignment(owner.user.id);
+    await rm(assignment.rootPath, { recursive: true, force: true });
+    const route = await import('@/src/app/api/runs/route');
+    const response = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify({ assignmentId: assignment.id }) }));
+    expect(response.status).toBe(409);
+    expect((await response.json()).errors.join(' ')).toContain('Project root is unavailable');
   });
 });

@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import BackButton from './back-button';
 import type { WorkflowRun } from '@/src/domain/runtime';
 import RunExecutionControl from './run-execution-control';
 import StudioPageShell from './studio-page-shell';
@@ -11,7 +11,7 @@ export default function RunSummaryPage({ run }: { run: WorkflowRun }) {
   const latestError = [...run.nodeRuns].reverse().find((node) => node.error)?.error;
 
   return <StudioPageShell>
-    <section className="route-heading run-heading"><div><Link className="text-button route-back" href={`/workflows/${encodeURIComponent(run.workflowId)}/graph?assignmentId=${encodeURIComponent(run.assignmentId)}`}>← Approved graph</Link><h1>{run.status === 'compiled' ? 'Compiled run' : 'Workflow run'}</h1><p>{run.status === 'compiled' ? 'The approved assignment is frozen into an inspectable execution manifest.' : 'Focused node execution advances through the approved graph one durable transition at a time.'}</p></div><span className={`run-status ${run.status}`}>{run.status}</span></section>
+    <section className="route-heading run-heading"><div><BackButton href={`/workflows/${encodeURIComponent(run.workflowId)}/graph?assignmentId=${encodeURIComponent(run.assignmentId)}`}>Approved graph</BackButton><h1>{run.status === 'compiled' ? 'Compiled run' : 'Workflow run'}</h1><p>{run.status === 'compiled' ? 'The approved assignment is frozen into an inspectable execution manifest.' : 'Focused node execution advances through the approved graph one durable transition at a time.'}</p></div><span className={`run-status ${run.status}`}>{run.status}</span></section>
     <section className="run-summary">
       <div className="run-overview">
         <div className="run-metrics"><article><span>Nodes</span><strong>{compiled.nodes.length}</strong></article><article><span>Connections</span><strong>{compiled.edges.length}</strong></article><article><span>Entry points</span><strong>{compiled.entryNodeIds.length}</strong></article><article><span>Loop limit</span><strong>{compiled.maxLoopIterations}</strong></article></div>

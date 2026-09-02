@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import type { HarnessPolicy } from './models';
 
 export type RuntimeSandbox = 'read-only' | 'workspace-write';
@@ -61,5 +62,23 @@ export function resolveArtifactPath(artifactPath: string, rootPath: string): str
   const api = pathApi(root);
   const resolved = api.isAbsolute(trimmed) ? api.normalize(trimmed) : api.resolve(root, trimmed);
   if (!isWithinWorkspaceRoot(resolved, root)) throw new Error(`Focused node artifact is outside the approved project root: ${artifactPath}.`);
+  assertNoSymlinkEscape(resolved, root);
   return resolved;
+}
+
+export function assertNoSymlinkEscape(candidatePath: string, rootPath: string): void {
+  const root = canonicalWorkspacePath(rootPath);
+  const candidate = canonicalWorkspacePath(candidatePath);
+  if (!existsSync(root)) return;
+  const realRoot = realpathSync.native(root);
+  const api = pathApi(candidate);
+  let existingAncestor = candidate;
+  while (!existsSync(existingAncestor)) {
+    const parent = api.dirname(existingAncestor);
+    if (parent === existingAncestor) break;
+    existingAncestor = parent;
+  }
+  if (!existsSync(existingAncestor)) throw new Error('Focused node artifact path has no accessible ancestor.');
+  const realAncestor = realpathSync.native(existingAncestor);
+  if (!isWithinWorkspaceRoot(realAncestor, realRoot)) throw new Error(`Focused node artifact resolves outside the approved project root: ${candidatePath}.`);
 }

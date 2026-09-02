@@ -2,6 +2,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { getCurrentUser } from '@/src/auth/auth';
 import SignOutButton from '@/src/components/sign-out-button';
+import LandingThemeToggle from '@/src/components/landing-theme-toggle';
 import styles from './landing.module.css';
 
 type IconName = 'arrow' | 'branch' | 'check' | 'code' | 'eye' | 'folder' | 'lock' | 'play' | 'spark';
@@ -37,12 +38,13 @@ export default async function LandingPage() {
     <header className={styles.header}>
       <Link className={styles.brand} href={user ? '/studio' : '/'} aria-label={user ? 'Open Workflow Studio' : 'Workflow Studio home'}>
         <Image src="/workflow-studio-logo.png" alt="" width={66} height={36} priority />
-        <span>Workflow Studio</span>
+        <span className={styles.brandCopy}><strong>Workflow Studio</strong></span>
       </Link>
       <nav aria-label="Landing page navigation">
         <a href="#capabilities">Capabilities</a>
         <a href="#how-it-works">How it works</a>
-        {user ? <><Link className={styles.navCta} href="/studio">Open studio <Icon name="arrow" /></Link><SignOutButton className={styles.navButton} /></> : <><Link href="/login">Log in</Link><Link className={styles.navCta} href="/signup">Sign up <Icon name="arrow" /></Link></>}
+        {user ? <><Link className={styles.navCta} href="/studio">Open studio <Icon name="arrow" /></Link><SignOutButton className={styles.navButton} /></> : <Link href="/login">Log in</Link>}
+        <LandingThemeToggle className={styles.themeToggle} />
       </nav>
     </header>
 
@@ -50,7 +52,7 @@ export default async function LandingPage() {
       <section className={styles.hero}>
         <div className={styles.heroGlow} />
         <div className={styles.heroCopy}>
-          <h1>Agent workflows you can <em>see, shape, and trust.</em></h1>
+          <h1><span>Agent workflows</span><span>you can <em>see,</em></span><span><em>shape, and trust.</em></span></h1>
           <p>A governed workflow studio for Codex agents working on real projects. Design the graph, control the harness, approve the decisions, and follow every run.</p>
           <div className={styles.heroActions}>
             <Link className={styles.primaryCta} href={studioHref}>{user ? 'Open studio' : 'Start building'} <Icon name="arrow" /></Link>
@@ -63,9 +65,10 @@ export default async function LandingPage() {
           </div>
         </div>
 
+        <div className={styles.productStageWrap}>
         <div className={styles.productStage} aria-label="Workflow graph preview">
           <div className={styles.stageBar}>
-            <span className={styles.stageBrand}><Image src="/workflow-studio-favicon.png" alt="" width={18} height={18} /> Requirements quality review</span>
+            <span className={styles.stageBrand}><Image src="/workflow-studio-logo.png" alt="" width={24} height={14} /> Requirements quality review</span>
             <span className={styles.ready}><i /> Graph ready</span>
           </div>
           <div className={styles.stageBody}>
@@ -82,8 +85,8 @@ export default async function LandingPage() {
               <div className={`${styles.node} ${styles.nodeFour}`}><i className={styles.nodeIcon}><Icon name="lock" /></i><div><b>Human approval</b><small>Required</small></div></div>
               <svg className={styles.connections} viewBox="0 0 760 430" preserveAspectRatio="none" aria-hidden="true">
                 <path d="M226 105 C270 105 266 208 316 208" />
-                <path className={styles.activePath} d="M467 208 C510 208 505 109 548 109" />
-                <path d="M467 208 C520 208 495 326 548 326" />
+                <path className={styles.activePath} d="M467 208 C496 208 490 109 520 109" />
+                <path className={styles.activePath} d="M467 208 C505 208 486 326 520 326" />
               </svg>
               <div className={styles.activityCard}>
                 <header><span><i /> Live activity</span><small>00:42</small></header>
@@ -92,6 +95,7 @@ export default async function LandingPage() {
               </div>
             </div>
           </div>
+        </div>
         </div>
       </section>
 
@@ -135,7 +139,7 @@ export default async function LandingPage() {
 
       <section className={styles.finalCta}>
         <div className={styles.finalGlow} />
-        <Image src="/workflow-studio-favicon.png" alt="" width={72} height={72} />
+        <Image src="/workflow-studio-logo.png" alt="" width={112} height={61} />
         <h2>Build agents like systems,<br />not chat sessions.</h2>
         <p>Make the work explicit. Make the controls visible. Keep the human in charge.</p>
         <Link className={styles.primaryCta} href={studioHref}>{user ? 'Open Workflow Studio' : 'Create your account'} <Icon name="arrow" /></Link>
@@ -144,8 +148,10 @@ export default async function LandingPage() {
 
     <footer className={styles.footer}>
       <Link className={styles.brand} href={user ? '/studio' : '/'}><Image src="/workflow-studio-logo.png" alt="" width={58} height={30} /><span>Workflow Studio</span></Link>
-      <p>Governed agent workflow engineering for real projects.</p>
-      <Link href={studioHref}>{user ? 'Launch studio' : 'Sign up'}</Link>
+      <p>© Endava. All Rights Reserved.</p>
+      <a className={styles.endavaLink} href="https://www.endava.com/" target="_blank" rel="noreferrer" aria-label="Endava">
+        <span className={styles.endavaLogo} aria-hidden="true" />
+      </a>
     </footer>
   </div>;
 }

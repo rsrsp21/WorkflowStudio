@@ -56,7 +56,7 @@ describe('generated skill API lifecycle', () => {
     expect(persistedPlans[0].nodes.flatMap((node) => node.skillIds)).not.toContain(generatedId);
   });
 
-  it('rejects a workflow while planning questions remain unresolved', async () => {
+  it('saves a draft while planning questions remain unresolved', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-questions-'));
     temporaryDirectories.push(directory);
     vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory);
@@ -69,8 +69,9 @@ describe('generated skill API lifecycle', () => {
     }));
     const result = await response.json();
 
-    expect(response.status).toBe(400);
-    expect(result.errors.join(' ')).toContain('Answer every open question');
+    expect(response.status).toBe(201);
+    expect(result.workflow.status).toBe('draft');
+    expect(result.workflow.openQuestions).toEqual(validPlan().openQuestions);
   });
 
   it('saves acknowledged unresolved questions without pretending they were answered', async () => {
@@ -84,7 +85,7 @@ describe('generated skill API lifecycle', () => {
     plan.questionResponses = [{ question: plan.openQuestions[0], answer: '' }];
 
     const response = await workflowRoute.POST(new Request('http://localhost/api/workflows', {
-      method: 'POST', headers, body: JSON.stringify({ ...plan, acknowledgeOpenQuestions: true })
+      method: 'POST', headers, body: JSON.stringify({ ...plan, lifecycleAction: 'continue-unresolved' })
     }));
     const result = await response.json();
 

@@ -6,6 +6,7 @@ import type { WorkflowPlan } from '@/src/domain/models';
 import { compileWorkflowRun } from '@/src/domain/runtime';
 import { SequentialRuntime, startNextNode } from '@/src/domain/runtime-engine';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 let directory = '';
 
@@ -51,7 +52,7 @@ async function persistedRuntime() {
   const plan = linearPlan(path.join(directory, 'project'));
   const project = createProject({ id: 'runtime-project', name: 'Runtime project', rootPath: plan.workspacePath, workspaceKind: 'empty' });
   const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Testing', status: 'published' });
-  const assignment = createProjectWorkflow({ id: 'runtime-assignment', project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
+  const assignment = createProjectWorkflow({ id: 'runtime-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
   const compiled = compileWorkflowRun(user.id, plan, assignment, []);
   if (!compiled.run) throw new Error(compiled.errors.join(' '));
   const { RunRepository } = await import('@/src/storage/run-repository');

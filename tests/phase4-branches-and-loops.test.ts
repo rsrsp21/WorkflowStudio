@@ -4,11 +4,12 @@ import { compileWorkflowRun, type WorkflowRun } from '@/src/domain/runtime';
 import { completeNode, startNextNode } from '@/src/domain/runtime-engine';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 function compile(plan: WorkflowPlan): WorkflowRun {
   const project = createProject({ id: 'branch-project', name: 'Branch project', rootPath: 'C:\\projects\\branch', workspaceKind: 'repository' });
   const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Testing', status: 'published' });
-  const assignment = createProjectWorkflow({ id: 'branch-assignment', project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
+  const assignment = createProjectWorkflow({ id: 'branch-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
   const result = compileWorkflowRun('branch-user', plan, assignment, []);
   if (!result.run) throw new Error(result.errors.join(' '));
   return result.run;

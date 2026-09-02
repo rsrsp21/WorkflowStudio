@@ -1,4 +1,4 @@
-import { appendRunEvent, type CompiledWorkflowNode, type EdgeRun, type NodeRun, type RunArtifact, type WorkflowRun } from './runtime';
+import { appendRunEvent, type CompiledWorkflowNode, type EdgeRun, type NodeRun, type RunArtifact, type RuntimeFailureKind, type WorkflowRun } from './runtime';
 import { assertRuntimeWorkspaceBoundary, isWithinWorkspaceRoot, resolveArtifactPath } from './workspace-boundary';
 
 export interface FocusedNodeTask {
@@ -45,6 +45,20 @@ export interface RunStateStore {
 
 const finishedNodeStatuses = new Set<NodeRun['status']>(['completed', 'failed', 'skipped']);
 export const DEFAULT_EDGE_CONDITION = '__default__';
+
+class RuntimeContractError extends Error {
+  readonly failureKind: RuntimeFailureKind = 'validation';
+}
+
+function classifyExecutionError(error: unknown): RuntimeFailureKind {
+  if (error instanceof RuntimeContractError) return error.failureKind;
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
+  if (message.includes('missing context') || message.includes('context is missing')) return 'missing-context';
+  if (message.includes('outside the approved') || message.includes('permission') || message.includes('workspace boundary') || message.includes('blocked action')) return 'blocked-action';
+  if (message.includes('focused node output') || message.includes('codex returned invalid json') || message.includes('schema')) return 'validation';
+  if (message.includes('rejected by human') || message.includes('human rejection')) return 'human-rejection';
+  return 'tool';
+}
 
 function copyRun(run: WorkflowRun): WorkflowRun {
   const copy = structuredClone(run);
@@ -198,6 +212,7 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
   state.artifactIds = [];
   state.providerThreadId = undefined;
   state.error = undefined;
+  state.failureKind = undefined;
   if (node.requiresApproval || node.type === 'approval') {
     state.status = 'waiting-approval';
     run.status = 'paused';
@@ -219,20 +234,47 @@ function finishRunAtTerminal(run: WorkflowRun, node: CompiledWorkflowNode) {
 }
 
 function validateOutput(node: CompiledWorkflowNode, output: Record<string, unknown>) {
+  let serialized: string | undefined;
+  try { serialized = JSON.stringify(output); }
+  catch { throw new RuntimeContractError('Node output must be JSON serializable.'); }
+  if (serialized === undefined) throw new RuntimeContractError('Node output must be a JSON object.');
+  if (Buffer.byteLength(serialized, 'utf8') > 1_000_000) throw new RuntimeContractError('Node output exceeds the 1 MB limit.');
   const missing = node.outputKeys.filter((key) => !Object.hasOwn(output, key));
-  if (missing.length) throw new Error(`Node output is missing required keys: ${missing.join(', ')}.`);
+  if (missing.length) throw new RuntimeContractError(`Node output is missing required keys: ${missing.join(', ')}.`);
+  const unexpected = Object.keys(output).filter((key) => !node.outputKeys.includes(key));
+  if (unexpected.length) throw new RuntimeContractError(`Node output contains undeclared keys: ${unexpected.join(', ')}.`);
+  for (const [key, expected] of Object.entries(node.outputSchemas ?? {})) {
+    const value = output[key];
+    const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    if (actual !== expected) throw new RuntimeContractError(`Node output ${key} must be ${expected}; received ${actual}.`);
+  }
 }
 
 function persistArtifacts(run: WorkflowRun, node: CompiledWorkflowNode, state: NodeRun, result: NodeExecutionResult, timestamp: string) {
-  if (!result.artifacts?.length) return;
+  const artifacts = result.artifacts ?? [];
+  if (artifacts.length > 50 || run.artifacts.length + artifacts.length > 1000) throw new RuntimeContractError('Artifact limit exceeded for this node or run.');
+  const missing = (node.requiredArtifacts ?? []).filter((label) => !artifacts.some((artifact) => artifact.description.trim().toLowerCase() === label.trim().toLowerCase()));
+  if (missing.length) throw new RuntimeContractError(`Node artifacts are missing required labels: ${missing.join(', ')}.`);
+  if (!artifacts.length) return;
   const boundary = assertRuntimeWorkspaceBoundary(run.rootPath, run.compiledWorkflow.harness);
-  for (const artifact of result.artifacts) {
+  for (const artifact of artifacts) {
+    if (!artifact.description.trim()) throw new RuntimeContractError('Focused node artifact description is required.');
     if (!isWithinWorkspaceRoot(artifact.rootPath, boundary.rootPath) || !isWithinWorkspaceRoot(boundary.rootPath, artifact.rootPath)) throw new Error('Focused node artifact root does not match the approved project root.');
     if (artifact.sandboxMode !== run.compiledWorkflow.harness.sandboxMode || artifact.writeAllowed !== boundary.writeAllowed) throw new Error('Focused node artifact permissions do not match the compiled harness.');
     const id = `${run.id}:artifact:${run.artifacts.length + 1}`;
     run.artifacts.push({ ...artifact, id, runId: run.id, nodeId: node.id, taskId: state.taskId, path: resolveArtifactPath(artifact.path, boundary.rootPath), rootPath: boundary.rootPath, createdAt: timestamp });
     state.artifactIds.push(id);
   }
+}
+
+function validateCompletionContract(run: WorkflowRun) {
+  const contract = run.compiledWorkflow.completionContract ?? { requiredOutputKeys: [], requiredArtifacts: [] };
+  const availableOutputs = new Set(run.nodeRuns.filter((state) => state.status === 'completed').flatMap((state) => Object.keys(state.output ?? {})));
+  const missingOutputs = contract.requiredOutputKeys.filter((key) => !availableOutputs.has(key));
+  if (missingOutputs.length) throw new RuntimeContractError(`Workflow completion is missing required outputs: ${missingOutputs.join(', ')}.`);
+  const artifactLabels = new Set(run.artifacts.map((artifact) => artifact.description.trim().toLowerCase()));
+  const missingArtifacts = contract.requiredArtifacts.filter((label) => !artifactLabels.has(label.trim().toLowerCase()));
+  if (missingArtifacts.length) throw new RuntimeContractError(`Workflow completion is missing required artifacts: ${missingArtifacts.join(', ')}.`);
 }
 
 function selectOutgoingEdges(run: WorkflowRun, nodeId: string, selectedCondition: string) {
@@ -280,6 +322,7 @@ function resetLoop(run: WorkflowRun, triggeringEdge: EdgeRun, timestamp: string)
     state.startedAt = undefined;
     state.completedAt = undefined;
     state.error = undefined;
+    state.failureKind = undefined;
     state.selectedCondition = undefined;
   }
   for (const edge of run.edgeRuns) {
@@ -314,9 +357,11 @@ export function completeNode(source: WorkflowRun, nodeId: string, output: Record
   state.providerThreadId = execution.providerThreadId?.trim() || undefined;
   persistArtifacts(run, node, state, { output, selectedCondition, ...execution }, timestamp);
   state.error = undefined;
+  state.failureKind = undefined;
   state.completedAt = timestamp;
   appendRunEvent(run, { type: 'node.completed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} completed.`, data: { outputKeys: Object.keys(output), artifactIds: [...state.artifactIds], ...(state.selectedCondition ? { selectedCondition: state.selectedCondition } : {}) } });
   if (finishRunAtTerminal(run, node)) {
+    if (run.status === 'completed') validateCompletionContract(run);
     appendRunEvent(run, { type: run.status === 'completed' ? 'run.completed' : 'run.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: run.status === 'completed' ? 'Workflow run completed successfully.' : 'Workflow run reached a failure outcome.' });
     return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: run.status === 'completed' ? 'run-completed' : 'run-failed' };
   }
@@ -335,24 +380,25 @@ export function completeNode(source: WorkflowRun, nodeId: string, output: Record
   return { run: at(run, timestamp), nodeRun: structuredClone(nodeState(run, nodeId)), kind };
 }
 
-export function failNode(source: WorkflowRun, nodeId: string, error: string, timestamp = new Date().toISOString()): RuntimeTransition {
+export function failNode(source: WorkflowRun, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool'): RuntimeTransition {
   const run = copyRun(source);
   const node = nodeDefinition(run, nodeId);
   const state = nodeState(run, nodeId);
   if (state.status !== 'running') throw new Error(`Node ${nodeId} is not running.`);
   state.error = error.trim() || 'Node execution failed.';
+  state.failureKind = failureKind;
   state.completedAt = timestamp;
   if (state.attempt <= node.retryLimit) {
     state.status = 'pending';
     run.status = 'running';
-    appendRunEvent(run, { type: 'node.retry-scheduled', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed and is ready to retry.`, data: { attempt: state.attempt, error: state.error } });
+    appendRunEvent(run, { type: 'node.retry-scheduled', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed and is ready to retry.`, data: { attempt: state.attempt, error: state.error, failureKind } });
     return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
   }
   state.status = 'failed';
   for (const candidate of run.nodeRuns) if (candidate.status === 'pending') candidate.status = 'skipped';
   for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
   run.status = 'failed';
-  appendRunEvent(run, { type: 'node.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed.`, data: { attempt: state.attempt, error: state.error } });
+  appendRunEvent(run, { type: 'node.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed.`, data: { attempt: state.attempt, error: state.error, failureKind } });
   appendRunEvent(run, { type: 'run.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: 'Workflow run failed after node retries were exhausted.' });
   return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'run-failed' };
 }
@@ -372,6 +418,7 @@ export function recoverInterruptedRun(source: WorkflowRun, timestamp = new Date(
   state.providerThreadId = undefined;
   state.artifactIds = [];
   state.error = 'Execution was interrupted before completion and is ready to resume.';
+  state.failureKind = 'tool';
   run.status = 'running';
   appendRunEvent(run, { type: 'node.recovered', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} was recovered after an interrupted execution.`, data: { attempt: state.attempt } });
   return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
@@ -398,8 +445,8 @@ export class SequentialRuntime {
     return transition;
   }
 
-  fail(userId: string, runId: string, nodeId: string, error: string, timestamp = new Date().toISOString()) {
-    const transition = failNode(this.requireRun(userId, runId), nodeId, error, timestamp);
+  fail(userId: string, runId: string, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool') {
+    const transition = failNode(this.requireRun(userId, runId), nodeId, error, timestamp, failureKind);
     this.store.upsert(userId, transition.run);
     return transition;
   }
@@ -411,7 +458,7 @@ export class SequentialRuntime {
       const result = await executor.execute(started.task);
       return this.complete(userId, runId, started.nodeRun.nodeId, result);
     } catch (error) {
-      return this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.');
+      return this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.', undefined, classifyExecutionError(error));
     }
   }
 

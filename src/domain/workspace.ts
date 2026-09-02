@@ -97,6 +97,13 @@ export interface AssignmentPermissions {
   requireApprovalForDestructiveActions: boolean;
 }
 
+export interface AssignmentApproval {
+  approvedAt: string;
+  approvedBy: { id: string; name: string; role: string };
+  workflowVersion: number;
+  configurationVersion: number;
+}
+
 export interface ProjectWorkflow {
   id: string;
   schemaVersion: number;
@@ -109,6 +116,13 @@ export interface ProjectWorkflow {
   permissions: AssignmentPermissions;
   selectedSkills: SkillVersionReference[];
   graphOverride?: WorkflowPlan;
+  configurationVersion?: number;
+  approval?: AssignmentApproval;
+  idempotencyKey?: string;
+  idempotencyFingerprint?: string;
+  lastMutationKey?: string;
+  lastMutationFingerprint?: string;
+  mutationReceipts?: Record<string, string>;
   runIds: string[];
   createdAt: string;
   updatedAt: string;
@@ -139,6 +153,13 @@ export interface ProjectWorkflowInput {
   selectedSkills?: Skill[];
   graphOverride?: WorkflowPlan;
   runIds?: string[];
+  configurationVersion?: number;
+  approval?: AssignmentApproval;
+  idempotencyKey?: string;
+  idempotencyFingerprint?: string;
+  lastMutationKey?: string;
+  lastMutationFingerprint?: string;
+  mutationReceipts?: Record<string, string>;
   createdAt?: string;
 }
 
@@ -237,6 +258,13 @@ export function createProjectWorkflow(input: ProjectWorkflowInput): ProjectWorkf
     },
     selectedSkills: (input.selectedSkills ?? []).map((skill) => ({ skillId: skill.id, version: skill.version })),
     ...(input.graphOverride ? { graphOverride: structuredClone(input.graphOverride) } : {}),
+    configurationVersion: input.configurationVersion ?? 1,
+    ...(input.approval ? { approval: structuredClone(input.approval) } : {}),
+    ...(input.idempotencyKey?.trim() ? { idempotencyKey: input.idempotencyKey.trim() } : {}),
+    ...(input.idempotencyFingerprint?.trim() ? { idempotencyFingerprint: input.idempotencyFingerprint.trim() } : {}),
+    ...(input.lastMutationKey?.trim() ? { lastMutationKey: input.lastMutationKey.trim() } : {}),
+    ...(input.lastMutationFingerprint?.trim() ? { lastMutationFingerprint: input.lastMutationFingerprint.trim() } : {}),
+    ...(input.mutationReceipts ? { mutationReceipts: { ...input.mutationReceipts } } : {}),
     runIds: [...(input.runIds ?? [])],
     createdAt: input.createdAt ?? timestamp,
     updatedAt: timestamp
@@ -347,13 +375,15 @@ export function validateSkill(skill: unknown, projects?: Project[]): string[] {
   if (!hasValidId(skill.familyId)) errors.push('Skill family id is required and must be stable.');
   if (!['draft', 'published', 'archived'].includes(skill.status as string)) errors.push('Skill status is invalid.');
   if (typeof skill.instructions !== 'string' || !skill.instructions.trim()) errors.push('Skill instructions are required.');
+  else if (skill.instructions.length > 400_000) errors.push('Skill instructions exceed the supported size.');
   for (const field of ['triggers', 'requiredContext', 'inputs', 'outputs', 'requiredPermissions', 'validationCriteria'] as const) {
     if (!isStringArray(skill[field])) errors.push(`Skill ${field} must contain non-empty strings.`);
+    else if (skill[field].length > 100 || new Set(skill[field]).size !== skill[field].length) errors.push(`Skill ${field} must be unique and cannot exceed 100 entries.`);
   }
   if (typeof skill.source !== 'string' || !skill.source.trim()) errors.push('Skill source is required.');
   if (typeof skill.author !== 'string' || !skill.author.trim()) errors.push('Skill author is required.');
   if (!isStringArray(skill.compatibility)) errors.push('Skill compatibility must contain non-empty strings.');
-  if (!isPositiveInteger(skill.estimatedContextTokens)) errors.push('Skill estimated context tokens must be a positive integer.');
+  if (!isPositiveInteger(skill.estimatedContextTokens) || skill.estimatedContextTokens > 100_000) errors.push('Skill estimated context tokens must be between 1 and 100,000.');
   if (!isRecord(skill.scope) || !['global', 'project', 'workflow'].includes(skill.scope.kind as string)) {
     errors.push('Skill scope is invalid.');
   } else if (skill.scope.kind === 'project') {
@@ -372,11 +402,27 @@ export function validateProjectWorkflow(assignment: unknown, catalog: WorkspaceC
   if (!isIsoDate(assignment.createdAt)) errors.push('Project workflow createdAt must be a valid date.');
   if (!isIsoDate(assignment.updatedAt)) errors.push('Project workflow updatedAt must be a valid date.');
   if (!['draft', 'ready', 'archived'].includes(assignment.status as string)) errors.push('Project workflow status is invalid.');
+  if (assignment.configurationVersion !== undefined && (!isPositiveInteger(assignment.configurationVersion))) errors.push('Project workflow configuration version must be a positive integer.');
+  if (assignment.idempotencyKey !== undefined && (typeof assignment.idempotencyKey !== 'string' || !assignment.idempotencyKey.trim() || assignment.idempotencyKey.length > 128)) errors.push('Project workflow idempotency key is invalid.');
+  if (assignment.idempotencyFingerprint !== undefined && (typeof assignment.idempotencyFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(assignment.idempotencyFingerprint))) errors.push('Project workflow idempotency fingerprint is invalid.');
+  if (assignment.lastMutationKey !== undefined && (typeof assignment.lastMutationKey !== 'string' || !assignment.lastMutationKey.trim() || assignment.lastMutationKey.length > 128)) errors.push('Project workflow mutation key is invalid.');
+  if (assignment.lastMutationFingerprint !== undefined && (typeof assignment.lastMutationFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(assignment.lastMutationFingerprint))) errors.push('Project workflow mutation fingerprint is invalid.');
+  if (assignment.mutationReceipts !== undefined && (!isRecord(assignment.mutationReceipts) || Object.keys(assignment.mutationReceipts).length > 100 || Object.entries(assignment.mutationReceipts).some(([key, fingerprint]) => !key.trim() || key.length > 128 || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)))) errors.push('Project workflow mutation receipts are invalid.');
+  if (assignment.approval !== undefined) {
+    if (!isRecord(assignment.approval) || !isIsoDate(assignment.approval.approvedAt) || !isRecord(assignment.approval.approvedBy) || !hasValidId(assignment.approval.approvedBy.id) || typeof assignment.approval.approvedBy.name !== 'string' || !assignment.approval.approvedBy.name.trim() || typeof assignment.approval.approvedBy.role !== 'string' || !assignment.approval.approvedBy.role.trim() || !isPositiveInteger(assignment.approval.workflowVersion) || !isPositiveInteger(assignment.approval.configurationVersion)) errors.push('Project workflow approval metadata is invalid.');
+    else {
+      if (assignment.status !== 'ready') errors.push('Only a ready project workflow may retain approval metadata.');
+      if (assignment.approval.workflowVersion !== assignment.workflowVersion) errors.push('Project workflow approval references a stale workflow version.');
+      if (assignment.approval.configurationVersion !== (assignment.configurationVersion ?? 1)) errors.push('Project workflow approval references a stale configuration version.');
+    }
+  }
   if (!isStringArray(assignment.runIds)) errors.push('Project workflow run ids must contain non-empty strings.');
   if (!isRecord(assignment.inputOverrides) || Object.values(assignment.inputOverrides).some((item) => typeof item !== 'string')) errors.push('Project workflow input overrides must be string values.');
+  else if (Object.keys(assignment.inputOverrides).length > 200 || Object.entries(assignment.inputOverrides).some(([key, item]) => !key.trim() || String(item).length > 10_000)) errors.push('Project workflow inputs exceed the supported size or contain an empty key.');
 
   const project = catalog.projects.find((candidate) => candidate.id === assignment.projectId);
   if (!project) errors.push(`Project workflow references an unknown project: ${String(assignment.projectId)}.`);
+  else if (assignment.status === 'ready' && project.status !== 'active') errors.push('Archived projects cannot have ready workflow assignments.');
   const workflow = catalog.workflows.find((candidate) => candidate.id === assignment.workflowId);
   if (!workflow) errors.push(`Project workflow references an unknown reusable workflow: ${String(assignment.workflowId)}.`);
   else if (assignment.workflowVersion !== workflow.version) errors.push(`Project workflow must pin available workflow version ${workflow.version}.`);
@@ -388,6 +434,7 @@ export function validateProjectWorkflow(assignment: unknown, catalog: WorkspaceC
   } else {
     if (!['workspace', 'read-only', 'isolated'].includes(assignment.permissions.sandboxMode as string)) errors.push('Project workflow sandbox mode is invalid.');
     if (!isStringArray(assignment.permissions.allowedTools)) errors.push('Project workflow allowed tools must contain non-empty strings.');
+    else if (assignment.permissions.allowedTools.length > 100 || new Set(assignment.permissions.allowedTools).size !== assignment.permissions.allowedTools.length) errors.push('Project workflow allowed tools must be unique and cannot exceed 100 entries.');
     if (!isStringArray(assignment.permissions.allowedWorkspacePaths)) errors.push('Project workflow allowed workspace paths must contain non-empty strings.');
     else if (typeof assignment.rootPath === 'string') {
       for (const allowedPath of assignment.permissions.allowedWorkspacePaths) {
@@ -401,16 +448,19 @@ export function validateProjectWorkflow(assignment: unknown, catalog: WorkspaceC
   }
 
   if (validateSkillReferences(assignment.selectedSkills, 'Selected skills', errors)) {
+    let estimatedContextTokens = 0;
     for (const reference of assignment.selectedSkills) {
       const skill = catalog.skills.find((candidate) => candidate.id === reference.skillId && candidate.version === reference.version);
       if (!skill) {
         errors.push(`Selected skill version is unavailable: ${reference.skillId}@${reference.version}.`);
         continue;
       }
+      estimatedContextTokens += skill.estimatedContextTokens;
       if (skill.status !== 'published') errors.push(`Selected skill is not active: ${skill.id}@${skill.version}.`);
       if (skill.scope.kind === 'project' && skill.scope.projectId !== assignment.projectId) errors.push(`Selected skill is scoped to another project: ${skill.id}.`);
       if (skill.scope.kind === 'workflow' && skill.scope.workflowId !== assignment.workflowId) errors.push(`Selected skill is scoped to another workflow: ${skill.id}.`);
     }
+    if (estimatedContextTokens > 100_000) errors.push('Selected skill context exceeds the 100,000 token assignment limit.');
   }
   return errors;
 }

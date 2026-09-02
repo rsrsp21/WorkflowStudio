@@ -29,7 +29,7 @@ describe('Phase 3 project workflow assignment API', () => {
   it('pins ordered skill versions across multiple projects without mutating the definition', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-assignments-')); temporaryDirectories.push(directory);
     vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory); vi.resetModules();
-    const plan = { ...structuredClone(STARTER_WORKFLOWS[0]), id: 'workflow-assignment-test', starter: false };
+    const plan = { ...structuredClone(STARTER_WORKFLOWS[0]), id: 'workflow-assignment-test', starter: false, status: 'approved' as const };
     plan.nodes = plan.nodes.map((node) => ({ ...node, id: node.id.replace(STARTER_WORKFLOWS[0].id, plan.id) }));
     plan.edges = plan.edges.map((edge) => ({ ...edge, from: edge.from.replace(STARTER_WORKFLOWS[0].id, plan.id), to: edge.to.replace(STARTER_WORKFLOWS[0].id, plan.id) }));
     const projectOne = createProject({ id: 'project-one', name: 'Project one', rootPath: path.join(directory, 'one'), workspaceKind: 'empty' });
@@ -61,7 +61,13 @@ describe('Phase 3 project workflow assignment API', () => {
     expect(await stores.workflows.readAll()).toEqual([originalDefinition]);
     const approvalResponse = await route.PATCH(new Request('http://localhost/api/assignments', { method: 'PATCH', headers, body: JSON.stringify({ id: first.assignment.id, status: 'ready' }) }));
     expect(approvalResponse.status).toBe(200);
-    expect((await approvalResponse.json()).assignment.status).toBe('ready');
+    const approvedAssignment = (await approvalResponse.json()).assignment;
+    expect(approvedAssignment.status).toBe('ready');
+    expect(approvedAssignment.approval).toMatchObject({ workflowVersion: definition.version, configurationVersion: approvedAssignment.configurationVersion, approvedBy: { role: 'builder' } });
+    const changedResponse = await route.PATCH(new Request('http://localhost/api/assignments', { method: 'PATCH', headers, body: JSON.stringify({ id: first.assignment.id, permissions: { allowedTools: ['read-file'] } }) }));
+    const changedAssignment = (await changedResponse.json()).assignment;
+    expect(changedAssignment).toMatchObject({ status: 'draft', configurationVersion: approvedAssignment.configurationVersion + 1 });
+    expect(changedAssignment.approval).toBeUndefined();
     const list = await route.GET(new NextRequest(`http://localhost/api/assignments?workflowId=${plan.id}`, { headers }));
     expect((await list.json()).assignments).toHaveLength(2);
   });
@@ -70,8 +76,8 @@ describe('Phase 3 project workflow assignment API', () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-inactive-')); temporaryDirectories.push(directory);
     vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory); vi.resetModules();
     const project = createProject({ id: 'project-inactive', name: 'Project', rootPath: directory, workspaceKind: 'workspace' });
-    const plan = STARTER_WORKFLOWS[1];
-    const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General' });
+    const plan = { ...STARTER_WORKFLOWS[1], status: 'approved' as const };
+    const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
     const draft = createSkill({ id: 'draft-skill', name: 'Draft', instructions: 'Not active.', status: 'draft' });
     const stores = createWorkspaceStores(directory);
     const headers = await authFor(plan);

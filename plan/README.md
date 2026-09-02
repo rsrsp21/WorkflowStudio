@@ -6,7 +6,7 @@ The visual direction is documented in [design.md](./design.md), with reusable to
 
 Detailed execution tasks are organized in the [phases](./phases) folder.
 
-Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [phase2-tasks.md](./phases/phase2-tasks.md), [phase3-tasks.md](./phases/phase3-tasks.md), and [phase4-tasks.md](./phases/phase4-tasks.md).
+Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [phase2-tasks.md](./phases/phase2-tasks.md), [phase3-tasks.md](./phases/phase3-tasks.md), [phase4-tasks.md](./phases/phase4-tasks.md), [phase5-tasks.md](./phases/phase5-tasks.md), and [phase6-tasks.md](./phases/phase6-tasks.md).
 
 ## Phase status
 
@@ -16,8 +16,9 @@ Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [
 | Phase 2 | Core complete | Structured multi-part planning, App Server/CLI adapters, streaming lifecycle, strict schemas, iterative open-question review, installed-skill matching, validation, and safety boundaries are complete. Electron packaging remains unverified on managed Windows devices. |
 | Phase 3 | Complete | Reusable workflow creation/deletion, isolated project assignments, routed graph/skill workspaces, generated and version-pinned skills, editable graphs, loop-aware validation, external-input autofill, and validated approval are implemented. |
 | Phase 4 | Complete | Approved assignments compile with external input values into durable runs, execute focused Codex tasks, select explicit routes, run bounded revision cycles, enforce exact project-root permissions, persist events/artifacts, and recover interrupted execution. |
+| Phase 5 | Complete | Independent lifecycle gates, explicit permission confirmations, editable harness/output/completion contracts, stale-write protection, idempotent mutations, strict runtime boundaries, resource ceilings, and edge-case regression coverage are complete. |
 
-The current automated suite has 88 passing tests. Phases 1–4 are additionally verified by lint, TypeScript, and an optimized Next.js production build.
+The current automated suite has 105 passing tests. Phases 1–5 are additionally verified by lint, TypeScript, and an optimized Next.js production build.
 
 ## Current local run modes
 
@@ -42,22 +43,27 @@ The current automated suite has 88 passing tests. Phases 1–4 are additionally 
 Phase 3 now includes project workspaces and reusable workflow assignment. The intended flow is:
 
 ```text
-Create reusable workflow -> Review -> Save workflow and generated draft skills -> Open routed graph or skill workspaces
--> Choose Use workflow -> Select project root -> Create assignment -> Approve -> Execute
+Generate reusable workflow -> Answer and re-plan, keep current, or continue unresolved -> Save draft
+-> Open routed graph or skill workspaces -> Approve reusable graph
+-> Choose Use workflow -> Select project root -> Create assignment -> Approve assignment -> Compile -> Execute
 ```
 
 Project folders may be empty or existing and may contain software, documents, research, operations, media, or other work. A project can use multiple workflows, and a reusable workflow can be assigned to multiple projects.
 
 The dashboard creates reusable workflows without requiring a project. Project selection and root confirmation occur from `Use workflow`, immediately before project-specific assignment and future execution.
 
+The authoritative lifecycle keeps four gates independent: draft persistence, reusable-definition approval, project-assignment approval, and in-run human approval. Open questions remain visible context and do not prevent saving a draft. A project is not required to approve a reusable graph; it is required for assignment approval and execution.
+
 ## Product outcome
 
 The product shall support this complete flow:
 
 ```text
-User prompt → Codex planning → WorkflowPlan review → Skill selection
-→ Graph approval → Mastra execution → Focused Codex task
-→ Validation/revision loop → Human approval → Final artifacts and trace
+User prompt → Codex planning → Answer and re-plan, keep current, or continue unresolved
+→ Save reusable draft → Skill selection → Reusable graph approval
+→ Project assignment → Assignment approval → Compile → Mastra execution
+→ Focused Codex task → Validation/revision loop → In-run human approval
+→ Final artifacts, history, and recovery trace
 ```
 
 ## Scope guardrails

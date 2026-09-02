@@ -94,7 +94,6 @@ export default function WorkflowWorkspace() {
   const [projectError, setProjectError] = useState('');
   const [nativePickerAvailable, setNativePickerAvailable] = useState(false);
   const [message, setMessage] = useState('');
-  const [serviceOnline, setServiceOnline] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean | null>(null);
   const [formValues, setFormValues] = useState({
     workflowName: 'Requirements review', planningPrompt: '', workspacePath: '', constraints: '', outputRequirements: '',
@@ -123,7 +122,6 @@ export default function WorkflowWorkspace() {
     if (projectResponse.ok) setProjects((await projectResponse.json()).projects);
   }
   useEffect(() => {
-    void fetch('/api/health').then((response) => setServiceOnline(response.ok)).catch(() => setServiceOnline(false));
     void Promise.all([fetch('/api/workflows'), fetch('/api/projects')])
       .then(async ([workflowResponse, projectResponse]) => {
         if (workflowResponse.ok) setWorkflows((await workflowResponse.json()).workflows);
@@ -319,8 +317,8 @@ export default function WorkflowWorkspace() {
       {reviewDraft && <PlanSummary draft={reviewDraft} onQuestionsChange={(openQuestions) => setReviewDraft({ ...reviewDraft, openQuestions })} onBack={() => setReviewDraft(null)} onSave={() => void saveReviewedPlan()} />}
       {canRetryPlanning(lifecycle) && lastRequest && <button className="retry-button" type="button" onClick={retryPlanning}>Retry planning</button>}
       <header className="topbar">
-        <button className="brand brand-button" type="button" onClick={() => setActiveScreen('project')}><Image className="brand-logo" src="/workflow-studio-logo.png" alt="" width={48} height={24} priority /><span>Workflow Studio</span></button>
-        <div className="top-actions"><span className="connection"><span className="status-dot" />{serviceOnline ? 'Local mode' : 'Service offline'}</span><button className="icon-button" type="button" aria-label="Toggle dark mode" onClick={toggleTheme}>{darkMode ? '☀' : '☾'}</button><span className="avatar">SC</span></div>
+        <button className="brand brand-button" type="button" onClick={() => setActiveScreen('project')}><Image className="brand-logo" src="/workflow-studio-logo.png" alt="" width={48} height={24} priority /><span className="brand-copy"><strong>Workflow Studio</strong></span></button>
+        <div className="top-actions"><button className="icon-button" type="button" aria-label="Toggle dark mode" onClick={toggleTheme}>{darkMode ? '☀' : '☾'}</button></div>
       </header>
       <main className="shell">
         <section className="content" aria-label={`${activeScreen} screen`}>

@@ -1,10 +1,11 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { WorkflowPlan } from '@/src/domain/models';
 import type { ProjectWorkflow, Skill } from '@/src/domain/workspace';
 import Phase3GraphEditor from './phase3-graph-editor';
+import BackButton from './back-button';
 import StudioPageShell from './studio-page-shell';
 
 export default function WorkflowGraphPage({ workflowId, assignmentId }: { workflowId: string; assignmentId?: string }) {
@@ -16,6 +17,17 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
   const [error, setError] = useState('');
   const [compiling, setCompiling] = useState(false);
   const [compileError, setCompileError] = useState('');
+  const assignmentRef = useRef<ProjectWorkflow | undefined>(undefined);
+  const operationKeys = useRef<Record<string, { fingerprint: string; key: string }>>({});
+
+  function operationKey(action: string, payload: unknown) {
+    const fingerprint = JSON.stringify(payload);
+    const current = operationKeys.current[action];
+    if (current?.fingerprint === fingerprint) return current.key;
+    const key = crypto.randomUUID();
+    operationKeys.current[action] = { fingerprint, key };
+    return key;
+  }
 
   useEffect(() => {
     const assignmentRequest = assignmentId ? fetch(`/api/assignments?id=${encodeURIComponent(assignmentId)}`) : Promise.resolve(null);
@@ -29,22 +41,27 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
         setWorkflow(selectedAssignment?.graphOverride ?? selected);
         setSkills(skillData.skills ?? []);
         setAssignment(selectedAssignment);
+        assignmentRef.current = selectedAssignment;
       })
       .catch((caught) => setError(caught instanceof Error ? caught.message : 'Workflow could not be loaded.'))
       .finally(() => setLoading(false));
   }, [assignmentId, workflowId]);
 
   async function save(plan: WorkflowPlan) {
-    if (assignment) {
-      const response = await fetch('/api/assignments', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: assignment.id, graphOverride: plan, status: 'draft' }) });
+    const currentAssignment = assignmentRef.current;
+    if (currentAssignment) {
+      const payload = { id: currentAssignment.id, graphOverride: plan, status: 'draft' as const };
+      const response = await fetch('/api/assignments', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, expectedConfigurationVersion: currentAssignment.configurationVersion ?? 1, idempotencyKey: operationKey('save-assignment', payload) }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.errors?.[0] || 'Assignment graph could not be saved.');
       setAssignment(result.assignment);
+      assignmentRef.current = result.assignment;
       setWorkflow(result.assignment.graphOverride);
       setCompileError('');
       return result.assignment.graphOverride as WorkflowPlan;
     }
-    const response = await fetch('/api/workflows', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(plan) });
+    const payload = { ...plan, lifecycleAction: 'save-draft' as const };
+    const response = await fetch('/api/workflows', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, expectedUpdatedAt: workflow?.updatedAt, idempotencyKey: operationKey('save-definition', payload) }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.errors?.[0] || 'Workflow could not be saved.');
     setWorkflow(result.workflow);
@@ -54,21 +71,34 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
     return result.workflow as WorkflowPlan;
   }
 
-  async function approve() {
-    if (!assignment) throw new Error('Create a project assignment before approval.');
-    const response = await fetch('/api/assignments', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: assignment.id, status: 'ready' }) });
+  async function approve(plan: WorkflowPlan) {
+    const currentAssignment = assignmentRef.current;
+    if (!currentAssignment) {
+      const payload = { ...plan, lifecycleAction: 'approve-definition' as const };
+      const response = await fetch('/api/workflows', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, expectedUpdatedAt: plan.updatedAt, idempotencyKey: operationKey('approve-definition', payload) }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.errors?.[0] || 'Workflow graph could not be approved.');
+      setWorkflow(result.workflow);
+      return;
+    }
+    const payload = { id: currentAssignment.id, status: 'ready' as const };
+    const response = await fetch('/api/assignments', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, expectedConfigurationVersion: currentAssignment.configurationVersion ?? 1, idempotencyKey: operationKey('approve-assignment', payload) }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.errors?.[0] || 'Assignment could not be approved.');
     setAssignment(result.assignment);
+    assignmentRef.current = result.assignment;
   }
 
   async function addSkillToAssignment(skillId: string) {
-    if (!assignment) throw new Error('Create a project assignment before selecting assignment skills.');
-    const selectedSkillIds = [...assignment.selectedSkills.map((reference) => reference.skillId), skillId].filter((id, index, all) => all.indexOf(id) === index);
-    const response = await fetch('/api/assignments', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: assignment.id, selectedSkillIds, status: 'draft' }) });
+    const currentAssignment = assignmentRef.current;
+    if (!currentAssignment) throw new Error('Create a project assignment before selecting assignment skills.');
+    const selectedSkillIds = [...currentAssignment.selectedSkills.map((reference) => reference.skillId), skillId].filter((id, index, all) => all.indexOf(id) === index);
+    const payload = { id: currentAssignment.id, selectedSkillIds, status: 'draft' as const };
+    const response = await fetch('/api/assignments', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, expectedConfigurationVersion: currentAssignment.configurationVersion ?? 1, idempotencyKey: operationKey('add-assignment-skill', payload) }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.errors?.[0] || 'Skill could not be added to the assignment.');
     setAssignment(result.assignment);
+    assignmentRef.current = result.assignment;
   }
 
   async function compileRun() {
@@ -76,7 +106,8 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
     setCompiling(true);
     setCompileError('');
     try {
-      const response = await fetch('/api/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assignmentId: assignment.id }) });
+      const payload = { assignmentId: assignment.id };
+      const response = await fetch('/api/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, idempotencyKey: operationKey('compile-run', payload) }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.errors?.join(' ') || result.error || 'Run could not be compiled.');
       router.push(`/runs/${encodeURIComponent(result.run.id)}`);
@@ -88,11 +119,12 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
 
   const graphReturnTo = `/workflows/${workflowId}/graph${assignmentId ? `?assignmentId=${assignmentId}` : ''}`;
   if (loading) return <StudioPageShell><div className="route-state"><strong>Loading graph…</strong><p>Preparing the workflow editor.</p></div></StudioPageShell>;
-  if (error || !workflow) return <StudioPageShell><div className="route-state error"><strong>Graph unavailable</strong><p>{error}</p><button className="dash-button secondary" type="button" onClick={() => router.push('/studio')}>Return to studio</button></div></StudioPageShell>;
+  if (error || !workflow) return <StudioPageShell><div className="route-state error"><strong>Graph unavailable</strong><p>{error}</p><BackButton onClick={() => router.push('/studio')}>Studio</BackButton></div></StudioPageShell>;
 
   return <StudioPageShell>
     {assignment?.status === 'ready' && <section className="compile-bar"><div><span>Approved assignment</span><strong>Compile the last saved and approved graph into a durable run.</strong><p>Unsaved editor changes are not included. Saving changes returns the assignment to review.</p></div><button className="dash-button primary" type="button" disabled={compiling} onClick={() => void compileRun()}>{compiling ? 'Compiling…' : 'Compile run'}</button></section>}
     {compileError && <p className="route-banner error">{compileError}</p>}
+    {Boolean(workflow.planningLogs?.length) && <details className="saved-planning-log"><summary>Creation history <span>{workflow.planningLogs?.length} events</span></summary><div>{workflow.planningLogs?.map((entry, index) => <p key={`${entry}-${index}`}><time>{String(index + 1).padStart(2, '0')}</time>{entry}</p>)}</div></details>}
     <Phase3GraphEditor key={`${workflow.updatedAt}-${assignment?.updatedAt ?? 'definition'}`} workflow={workflow} skills={skills} assignment={assignment} onBack={() => router.push('/studio')} onSave={save} onApprove={approve} onOpenSkill={(id) => router.push(`/skills/${encodeURIComponent(id)}/edit?returnTo=${encodeURIComponent(graphReturnTo)}`)} onCreateSkill={(name) => router.push(`/skills/new?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(graphReturnTo)}`)} onAddSkill={addSkillToAssignment} />
   </StudioPageShell>;
 }

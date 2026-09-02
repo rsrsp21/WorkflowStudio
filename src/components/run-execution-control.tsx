@@ -1,13 +1,14 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { WorkflowRunStatus } from '@/src/domain/runtime';
 
 export default function RunExecutionControl({ runId, status, active, interrupted, pending, latestError }: { runId: string; status: WorkflowRunStatus; active: boolean; interrupted: boolean; pending: number; latestError?: string }) {
   const router = useRouter();
   const [executing, setExecuting] = useState(false);
   const [error, setError] = useState('');
+  const actionKeys = useRef<Partial<Record<'execute' | 'recover', string>>>({});
   const terminal = ['completed', 'failed', 'cancelled'].includes(status);
   const disabled = executing || active || terminal || status === 'paused' || pending === 0;
   const label = executing ? 'Executing node…' : active ? 'Node running' : status === 'paused' ? 'Approval required' : status === 'completed' ? 'Run completed' : status === 'failed' ? 'Run failed' : status === 'cancelled' ? 'Run cancelled' : 'Run next node';
@@ -16,9 +17,12 @@ export default function RunExecutionControl({ runId, status, active, interrupted
     setExecuting(true);
     setError('');
     try {
-      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/${endpoint}`, { method: 'POST' });
-      const result = await response.json() as { error?: string; transition?: { kind?: string; nodeRun?: { error?: string } } };
-      if (!response.ok) throw new Error(result.error || `The run could not ${endpoint}.`);
+      const idempotencyKey = actionKeys.current[endpoint] ?? crypto.randomUUID();
+      actionKeys.current[endpoint] = idempotencyKey;
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/${endpoint}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey }) });
+      const result = await response.json() as { error?: string; errors?: string[]; transition?: { kind?: string; nodeRun?: { error?: string } } };
+      if (!response.ok) throw new Error(result.errors?.join(' ') || result.error || `The run could not ${endpoint}.`);
+      actionKeys.current[endpoint] = undefined;
       if (result.transition?.kind === 'retried' && endpoint === 'execute') setError(result.transition.nodeRun?.error || 'The node failed and is ready to retry.');
       router.refresh();
     } catch (cause) {

@@ -7,6 +7,7 @@ import { compileWorkflowRun } from '@/src/domain/runtime';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { assertRuntimeWorkspaceBoundary, isWithinWorkspaceRoot } from '@/src/domain/workspace-boundary';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
+import { testAssignmentApproval } from './test-helpers';
 
 function focusedRequest(sandboxMode: 'read-only' | 'workspace' | 'isolated' = 'read-only'): CodexFocusedTaskRequest {
   const rootPath = path.resolve('test-workspace');
@@ -63,7 +64,7 @@ describe('Phase 4 runtime workspace boundaries', () => {
     plan.harness.allowedWorkspacePaths = [path.resolve('unapproved-root')];
     const project = createProject({ id: 'boundary-project', name: 'Boundary project', rootPath: path.resolve('approved-root'), workspaceKind: 'empty' });
     const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Testing', status: 'published' });
-    const assignment = createProjectWorkflow({ project, workflow, status: 'ready', graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedTools: [], allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
+    const assignment = createProjectWorkflow({ project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedTools: [], allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
     const result = compileWorkflowRun('boundary-user', plan, assignment, []);
 
     expect(result.errors).toEqual([]);
