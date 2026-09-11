@@ -15,16 +15,21 @@ function shouldAttach(nodeText: string, skill: PlanningSkillSummary): boolean {
   const shared = Array.from(skillTokens).filter((token) => nodeTokens.has(token));
   const identityShared = Array.from(identityTokens).filter((token) => nodeTokens.has(token));
   const hasStrongCapability = shared.some((token) => Array.from(STRONG_CAPABILITY_WORDS).some((word) => word.startsWith(token) || token.startsWith(word.slice(0, 5))));
-  return hasStrongCapability && shared.length >= 2 && (identityShared.length >= 2 || (identityTokens.size === 1 && identityShared.length === 1));
+  return hasStrongCapability && shared.length >= 2 && identityShared.length >= 1;
 }
 
 export function attachMatchingSkills(plan: WorkflowPlan, availableSkills: PlanningSkillSummary[]): { plan: WorkflowPlan; attached: Array<{ nodeId: string; skillId: string }> } {
   const attached: Array<{ nodeId: string; skillId: string }> = [];
+  const availableById = new Map(availableSkills.map((skill) => [skill.id, skill]));
   const nodes = plan.nodes.map((node) => {
     if (!['agent', 'codex', 'tool', 'validation'].includes(node.type)) return node;
     const text = `${node.name} ${node.prompt} ${node.inputKeys.join(' ')} ${node.outputKeys.join(' ')}`;
     const matched = availableSkills.filter((skill) => shouldAttach(text, skill)).map((skill) => skill.id);
-    const skillIds = Array.from(new Set([...node.skillIds, ...matched]));
+    const compatibleProposals = node.skillIds.filter((skillId) => {
+      const available = availableById.get(skillId);
+      return !available || shouldAttach(text, available);
+    });
+    const skillIds = Array.from(new Set([...compatibleProposals, ...matched]));
     for (const skillId of matched) if (!node.skillIds.includes(skillId)) attached.push({ nodeId: node.id, skillId });
     return { ...node, skillIds };
   });

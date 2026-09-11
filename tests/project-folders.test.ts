@@ -1,7 +1,8 @@
+import { ensureStudioHome } from '@/scripts/studio-home.cjs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyProjectFolder, inspectProjectFolder, listProjectFolders } from '@/src/storage/project-folders';
 
 const temporaryDirectories: string[] = [];
@@ -9,10 +10,12 @@ const temporaryDirectories: string[] = [];
 async function temporaryRoot() {
   const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-folders-'));
   temporaryDirectories.push(directory);
-  return directory;
+  vi.stubEnv('WORKFLOW_STUDIO_HOME', directory);
+  return ensureStudioHome().projects;
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 

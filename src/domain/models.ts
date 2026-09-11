@@ -1,8 +1,18 @@
 export type WorkflowStatus = 'draft' | 'approved' | 'running' | 'paused' | 'completed' | 'failed';
 import type { ProjectWorkflow, Skill } from './workspace';
+import type { ModelSettings } from './model-settings';
+import { validModelSettings } from './model-settings';
 
 export type NodeType = 'agent' | 'codex' | 'tool' | 'validation' | 'approval' | 'loop' | 'success' | 'failure';
 export type WorkflowValueType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'null';
+export type ApprovalOutcomeAction = 'continue' | 'revise' | 'stop';
+
+export interface WorkflowApprovalOption {
+  id: string;
+  label: string;
+  keyword: string;
+  action: ApprovalOutcomeAction;
+}
 
 export interface WorkflowCompletionContract {
   requiredOutputKeys: string[];
@@ -17,6 +27,8 @@ export interface HarnessPolicy {
   allowedTools: string[];
   allowedWorkspacePaths: string[];
   requireApprovalForDestructiveActions: boolean;
+  adaptationEnabled?: boolean;
+  adaptationScope?: 'run' | 'project' | 'user';
 }
 
 export interface WorkflowNode {
@@ -31,6 +43,9 @@ export interface WorkflowNode {
   requiredArtifacts?: string[];
   retryLimit: number;
   requiresApproval: boolean;
+  /** User-facing outcomes for an approval gate. Route conditions use the exact keyword. */
+  approvalOptions?: WorkflowApprovalOption[];
+  modelSettings?: ModelSettings;
 }
 
 export interface WorkflowEdge {
@@ -70,6 +85,7 @@ export interface WorkflowPlan {
   mutationReceipts?: Record<string, string>;
   completionCriteria: string[];
   completionContract?: WorkflowCompletionContract;
+  modelSettings?: ModelSettings;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   harness: HarnessPolicy;
@@ -87,7 +103,9 @@ export const DEFAULT_HARNESS_POLICY: HarnessPolicy = {
   maxConcurrentNodes: 1,
   allowedTools: [],
   allowedWorkspacePaths: [],
-  requireApprovalForDestructiveActions: true
+  requireApprovalForDestructiveActions: true,
+  adaptationEnabled: false,
+  adaptationScope: 'run'
 };
 
 export type WorkflowDraftInput = Partial<WorkflowPlan> & Pick<WorkflowPlan, 'planningPrompt' | 'workspacePath'>;
@@ -114,6 +132,7 @@ export function createWorkflowDraft(input: WorkflowDraftInput): WorkflowPlan {
     mutationReceipts: input.mutationReceipts ? { ...input.mutationReceipts } : undefined,
     completionCriteria: input.completionCriteria ?? [],
     completionContract: input.completionContract ? structuredClone(input.completionContract) : undefined,
+    modelSettings: input.modelSettings ? structuredClone(input.modelSettings) : undefined,
     nodes: input.nodes ?? [],
     edges: input.edges ?? [],
     harness: { ...DEFAULT_HARNESS_POLICY, ...(input.harness ?? {}) },
@@ -142,6 +161,8 @@ export function validateWorkflowPlan(plan: unknown): string[] {
   if (!validStringArray(value.constraints)) errors.push('Workflow constraints must contain non-empty strings.');
   if (!Array.isArray(value.openQuestions) || value.openQuestions.some((question) => typeof question !== 'string' || !question.trim())) errors.push('Open questions must contain non-empty strings.');
   if (value.planningLogs !== undefined && (!Array.isArray(value.planningLogs) || value.planningLogs.some((entry) => typeof entry !== 'string' || !entry.trim()))) errors.push('Planning logs must contain non-empty strings.');
+  if (!validModelSettings(value.modelSettings)) errors.push('Workflow model settings are invalid.');
+  if (Array.isArray(value.nodes) && value.nodes.some((node) => !validModelSettings(node?.modelSettings))) errors.push('A node has invalid model settings.');
   if (!validStringArray(value.completionCriteria)) errors.push('Completion criteria must contain non-empty strings.');
   if (!Array.isArray(value.nodes)) errors.push('Nodes must be an array.');
   if (!Array.isArray(value.edges)) errors.push('Edges must be an array.');
@@ -172,6 +193,8 @@ export function validateWorkflowPlan(plan: unknown): string[] {
     if (!Array.isArray(value.harness.allowedWorkspacePaths) || value.harness.allowedWorkspacePaths.some((item) => typeof item !== 'string' || !item.trim())) errors.push('Allowed workspace paths must contain strings.');
     else if (hasDuplicates(value.harness.allowedWorkspacePaths)) errors.push('Allowed workspace paths must be unique.');
     if (typeof value.harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('Destructive-action approval policy must be a boolean.');
+    if (value.harness.adaptationEnabled !== undefined && typeof value.harness.adaptationEnabled !== 'boolean') errors.push('Harness adaptation setting must be a boolean.');
+    if (value.harness.adaptationScope !== undefined && !['run', 'project', 'user'].includes(value.harness.adaptationScope)) errors.push('Harness adaptation scope is invalid.');
   }
   if (Array.isArray(value.nodes)) {
     const ids = new Set<string>();
@@ -193,6 +216,19 @@ export function validateWorkflowPlan(plan: unknown): string[] {
       if (candidate.requiredArtifacts !== undefined && (!validStringArray(candidate.requiredArtifacts) || hasDuplicates(candidate.requiredArtifacts))) errors.push(`Node ${candidate.id ?? index + 1} has invalid required artifact labels.`);
       if (!Number.isInteger(candidate.retryLimit) || (candidate.retryLimit as number) < 0 || (candidate.retryLimit as number) > 10) errors.push(`Node ${candidate.id ?? index + 1} retry limit must be between 0 and 10.`);
       if (typeof candidate.requiresApproval !== 'boolean') errors.push(`Node ${candidate.id ?? index + 1} has an invalid approval flag.`);
+      if (candidate.approvalOptions !== undefined) {
+        const options = candidate.approvalOptions;
+        const validActions: ApprovalOutcomeAction[] = ['continue', 'revise', 'stop'];
+        if (!Array.isArray(options) || options.some((option) => !option || typeof option.id !== 'string' || !option.id.trim() || typeof option.label !== 'string' || !option.label.trim() || typeof option.keyword !== 'string' || !option.keyword.trim() || !validActions.includes(option.action))) {
+          errors.push(`Node ${candidate.id ?? index + 1} has invalid approval outcomes.`);
+        } else {
+          const ids = options.map((option) => option.id.trim().toLowerCase());
+          const keywords = options.map((option) => option.keyword.trim().toLowerCase());
+          if (hasDuplicates(ids) || hasDuplicates(keywords)) errors.push(`Node ${candidate.id ?? index + 1} approval outcomes must use unique ids and keywords.`);
+          if (options.length > 8) errors.push(`Node ${candidate.id ?? index + 1} cannot have more than 8 approval outcomes.`);
+          if (candidate.type !== 'approval' && options.length) errors.push(`Node ${candidate.id ?? index + 1} can define approval outcomes only when its type is approval.`);
+        }
+      }
     });
     if (Array.isArray(value.edges)) value.edges.forEach((edge, index) => {
       if (!edge || typeof edge !== 'object') { errors.push(`Edge ${index + 1} must be an object.`); return; }
@@ -201,6 +237,17 @@ export function validateWorkflowPlan(plan: unknown): string[] {
       if (typeof candidate.to !== 'string' || !ids.has(candidate.to)) errors.push(`Edge ${index + 1} references an unknown target node.`);
       if (candidate.condition !== undefined && typeof candidate.condition !== 'string') errors.push(`Edge ${index + 1} has an invalid condition.`);
     });
+    if (Array.isArray(value.edges)) {
+      for (const node of value.nodes as WorkflowNode[]) {
+        if (node.type !== 'approval' || !node.approvalOptions?.length) continue;
+        const routeConditions = new Set(value.edges.filter((edge) => edge.from === node.id).map((edge) => edge.condition?.trim().toLowerCase()).filter(Boolean));
+        for (const option of node.approvalOptions) {
+          if (option.action !== 'stop' && !routeConditions.has(option.keyword.trim().toLowerCase())) {
+            errors.push(`Approval outcome ${option.label} on ${node.name} needs an outgoing route whose condition is exactly "${option.keyword}".`);
+          }
+        }
+      }
+    }
   }
   return errors;
 }
@@ -217,6 +264,11 @@ export interface GraphValidationResult {
   errors: string[];
   warnings: string[];
   reachableNodeIds: string[];
+}
+
+export interface GraphValidationOptions {
+  /** Planning may reference a proposed skill that is materialized only when the workflow is saved. */
+  allowUnavailableSkills?: boolean;
 }
 
 const TERMINAL_NODE_TYPES = new Set<NodeType>(['success', 'failure']);
@@ -259,8 +311,12 @@ export function boundedLoopBackEdgeKeys(plan: Pick<WorkflowPlan, 'nodes' | 'edge
 }
 
 export function workflowExternalInputKeys(plan: Pick<WorkflowPlan, 'nodes'>): string[] {
-  const produced = new Set(plan.nodes.flatMap((node) => node.outputKeys));
-  return Array.from(new Set(plan.nodes.flatMap((node) => node.inputKeys).filter((key) => !produced.has(key))));
+  const producers = new Map<string, Set<string>>();
+  for (const node of plan.nodes) for (const key of node.outputKeys) producers.set(key, new Set([...(producers.get(key) ?? []), node.id]));
+  return Array.from(new Set(plan.nodes.flatMap((node) => node.inputKeys.filter((key) => {
+    const producerIds = producers.get(key);
+    return !producerIds?.size || Array.from(producerIds).every((producerId) => producerId === node.id);
+  }))));
 }
 
 function hasUnboundedCycle(plan: WorkflowPlan): boolean {
@@ -284,7 +340,7 @@ function hasUnboundedCycle(plan: WorkflowPlan): boolean {
   return plan.nodes.some((node) => visit(node.id));
 }
 
-export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], assignment?: ProjectWorkflow): GraphValidationResult {
+export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], assignment?: ProjectWorkflow, options: GraphValidationOptions = {}): GraphValidationResult {
   const errors = validateWorkflowPlan(plan);
   const warnings: string[] = [];
   if (errors.length) return { errors, warnings, reachableNodeIds: [] };
@@ -299,16 +355,25 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
 
   const incoming = new Map(plan.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(plan.nodes.map((node) => [node.id, 0]));
-  const outputProducers = new Map<string, string>();
-  for (const node of plan.nodes) {
-    for (const key of node.outputKeys) {
-      const existingProducer = outputProducers.get(key);
-      if (existingProducer) errors.push(`Output key has multiple producers: ${key} (${existingProducer} and ${node.name}).`);
-      else outputProducers.set(key, node.name);
+  const loopBackEdges = boundedLoopBackEdgeKeys(plan);
+  const forwardEdges = plan.edges.filter((edge) => !loopBackEdges.has(edgeKey(edge)));
+  const loopParticipantIds = new Set<string>();
+  for (const edge of plan.edges.filter((candidate) => loopBackEdges.has(edgeKey(candidate)))) {
+    for (const node of plan.nodes) {
+      if (pathExists(edge.to, node.id, forwardEdges) && pathExists(node.id, edge.from, forwardEdges)) loopParticipantIds.add(node.id);
     }
   }
+  const outputProducers = new Map<string, WorkflowNode[]>();
+  for (const node of plan.nodes) {
+    for (const key of node.outputKeys) outputProducers.set(key, [...(outputProducers.get(key) ?? []), node]);
+  }
+  for (const [key, producers] of outputProducers) {
+    if (producers.length < 2) continue;
+    const isBoundedRevisionState = producers.some((producer) => loopParticipantIds.has(producer.id))
+      && producers.every((producer, index) => producers.slice(index + 1).every((candidate) => pathExists(producer.id, candidate.id, plan.edges) || pathExists(candidate.id, producer.id, plan.edges)));
+    if (!isBoundedRevisionState) errors.push(`Output key has multiple producers: ${key} (${producers.map((producer) => producer.name).join(' and ')}).`);
+  }
   const edgeKeys = new Set<string>();
-  const loopBackEdges = boundedLoopBackEdgeKeys(plan);
   for (const edge of plan.edges) {
     const key = `${edge.from}->${edge.to}`;
     if (edge.from === edge.to) errors.push(`Self connection is not allowed: ${edge.from}.`);
@@ -321,7 +386,6 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
   const entries = plan.nodes.filter((node) => (incoming.get(node.id) ?? 0) === 0).map((node) => node.id);
   if (!entries.length && plan.nodes.length) errors.push('Graph has no entry node.');
   if (entries.length > 1) warnings.push(`Graph has ${entries.length} entry nodes; confirm that parallel starts are intentional.`);
-  const forwardEdges = plan.edges.filter((edge) => !loopBackEdges.has(edgeKey(edge)));
   const reachable = entries.length ? reachableFrom(entries, plan.edges) : new Set<string>();
   const externalInputs = new Set(workflowExternalInputKeys(plan));
   if (assignment) {
@@ -342,11 +406,23 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     }
     const availableInputs = new Set(plan.nodes.filter((candidate) => ancestors.has(candidate.id)).flatMap((candidate) => candidate.outputKeys));
     const carriedInputs = new Set<string>();
-    for (const edge of plan.edges.filter((candidate) => candidate.to === node.id && loopBackEdges.has(edgeKey(candidate)))) {
+    const conditionallyCarriedInputs = new Set<string>();
+    for (const edge of plan.edges.filter((candidate) => loopBackEdges.has(edgeKey(candidate)))) {
+      if (edge.to !== node.id && !pathExists(edge.to, node.id, forwardEdges)) continue;
       const cycleReachable = reachableFrom([edge.to], forwardEdges);
-      for (const output of plan.nodes.filter((candidate) => cycleReachable.has(candidate.id) && pathExists(candidate.id, edge.from, forwardEdges)).flatMap((candidate) => candidate.outputKeys)) carriedInputs.add(output);
+      const valuesEnteringLoop = plan.nodes
+        .filter((candidate) => candidate.id === edge.to || pathExists(candidate.id, edge.to, forwardEdges))
+        .flatMap((candidate) => candidate.outputKeys);
+      for (const output of valuesEnteringLoop) carriedInputs.add(output);
+      for (const output of plan.nodes.filter((candidate) => cycleReachable.has(candidate.id) && pathExists(candidate.id, edge.from, forwardEdges)).flatMap((candidate) => candidate.outputKeys)) {
+        carriedInputs.add(output);
+        if (edge.to !== node.id) conditionallyCarriedInputs.add(output);
+      }
     }
-    for (const inputKey of node.inputKeys) if (!availableInputs.has(inputKey) && !externalInputs.has(inputKey) && !carriedInputs.has(inputKey)) errors.push(`Node ${node.name} is missing input: ${inputKey}.`);
+    for (const inputKey of node.inputKeys) {
+      if (!availableInputs.has(inputKey) && !externalInputs.has(inputKey) && !carriedInputs.has(inputKey)) errors.push(`Node ${node.name} is missing input: ${inputKey}.`);
+      else if (!availableInputs.has(inputKey) && conditionallyCarriedInputs.has(inputKey)) warnings.push(`Node ${node.name} receives ${inputKey} only after a loop; its instructions must handle the value being absent on the first pass.`);
+    }
   }
   if (entries.length && !plan.nodes.some((node) => node.type === 'success' && reachable.has(node.id))) errors.push('Graph needs a reachable success node.');
   if (entries.length && !plan.nodes.some((node) => node.type === 'failure' && reachable.has(node.id))) errors.push('Graph needs a reachable failure node.');
@@ -357,8 +433,11 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
   for (const node of plan.nodes) {
     for (const skillId of node.skillIds) {
       const skill = skills.find((candidate) => candidate.id === skillId);
-      if (!skill) errors.push(`Node ${node.name} references an unavailable skill: ${skillId}.`);
-      else if (assignment && !selectedIds.has(skillId)) errors.push(`Node ${node.name} uses a skill not selected for this assignment: ${skill.name}.`);
+      if (!skill) {
+        if (!options.allowUnavailableSkills) errors.push(`Node ${node.name} references an unavailable skill: ${skillId}.`);
+        continue;
+      }
+      if (assignment && !selectedIds.has(skillId)) errors.push(`Node ${node.name} uses a skill not selected for this assignment: ${skill.name}.`);
     }
   }
   for (const reference of selectedReferences) {

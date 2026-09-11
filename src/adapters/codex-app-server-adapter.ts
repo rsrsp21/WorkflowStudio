@@ -1,13 +1,14 @@
+import { assertStudioProject, studioRuntimeEnvironment } from '@/scripts/studio-home.cjs';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import path from 'node:path';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
-import type { CodexAdapter, CodexEvent, CodexFocusedTaskRequest } from './codex-adapter';
+import { LocalCodexAdapter, type CodexAdapter, type CodexEvent, type CodexFocusedTaskRequest } from './codex-adapter';
 import { buildPlanningPrompt, CodexCliAdapter, parsePlanningMessage } from './codex-cli-adapter';
 import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
 import { resolveCodexInvocation } from './codex-runtime';
 import focusedTaskResponseSchema from './focused-task-response.schema.json';
 import planningResponseSchema from './planning-response.schema.json';
 import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary';
+import { PairedCodexRuntimeAdapter, shouldUsePairedRuntime } from './paired-runtime-adapter';
 
 type JsonRpcId = number;
 
@@ -28,10 +29,6 @@ interface JsonRpcMessage {
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-}
-
-interface PermissionProfileListResult {
-  data?: Array<{ id?: string; allowed?: boolean }>;
 }
 
 function providerFailure(message: string, planningRequestId: string, planningThreadId?: string): PlanningResult {
@@ -75,15 +72,16 @@ class CodexAppServerClient {
   constructor(
     workspacePath: string,
     private readonly onNotification: (message: JsonRpcMessage, raw: string) => void,
-    onStderr: (line: string) => void
+    onStderr: (line: string) => void,
+    spawnProcess: typeof spawn = spawn
   ) {
     const { executable, args } = resolveCodexInvocation(['app-server', '--listen', 'stdio://']);
-    const codexHome = process.env.CODEX_HOME ?? path.join(process.cwd(), '.codex-runtime');
-    this.child = spawn(executable, args, {
-      cwd: workspacePath,
+    const runtimeEnvironment = studioRuntimeEnvironment();
+    this.child = spawnProcess(executable, args, {
+      cwd: assertStudioProject(workspacePath),
       shell: false,
       windowsHide: true,
-      env: { ...process.env, CODEX_HOME: codexHome }
+      env: runtimeEnvironment
     });
 
     this.child.stdout.on('data', (chunk: Buffer) => this.consumeStdout(chunk.toString()));
@@ -100,7 +98,6 @@ class CodexAppServerClient {
     await this.request('initialize', {
       clientInfo: { name: 'workflow_studio', title: 'Workflow Studio', version: '0.1.0' },
       capabilities: {
-        experimentalApi: true,
         optOutNotificationMethods: [
           'remoteControl/status/changed',
           'mcpServer/startupStatus/updated'
@@ -175,8 +172,11 @@ class CodexAppServerClient {
 }
 
 export class CodexAppServerAdapter implements CodexAdapter {
+  constructor(private readonly spawnProcess: typeof spawn = spawn) {}
+
   async createPlanningThread(request: PlanningRequest, onEvent?: (event: CodexEvent) => void): Promise<PlanningResult> {
     const planningRequestId = `planning_${crypto.randomUUID()}`;
+    try { assertStudioProject(request.workspacePath); } catch (error) { return providerFailure(error instanceof Error ? error.message : 'Project is outside Workflow Studio.', planningRequestId); }
     const timeoutMs = Number(process.env.CODEX_TIMEOUT_MS ?? 120000);
     let planningThreadId: string | undefined;
     let finalMessage = '';
@@ -217,7 +217,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
       (line) => {
         if (isInternalStderrNoise(line)) return;
         onEvent?.({ type: 'app-server.stderr', message: line.slice(0, 500), stream: 'stderr', raw: line });
-      }
+      },
+      this.spawnProcess
     );
 
     const timer = setTimeout(() => {
@@ -228,17 +229,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     try {
       await client.initialize();
-      const permissionProfiles = await client.request<PermissionProfileListResult>('permissionProfile/list', {
-        cwd: request.workspacePath
-      });
-      const readOnlyProfile = permissionProfiles.data?.find((profile) => profile.id === ':read-only' && profile.allowed !== false);
-      if (!readOnlyProfile?.id) throw new Error('Codex App Server does not provide an allowed read-only permission profile.');
-
       const threadResult = await client.request<{ thread?: { id?: string } }>('thread/start', {
         cwd: request.workspacePath,
         approvalPolicy: 'never',
-        permissions: readOnlyProfile.id,
-        serviceName: 'workflow_studio'
+        sandbox: 'read-only',
+        serviceName: 'workflow_studio',
+        model: request.executionSettings.planningModel,
+        config: { model_reasoning_effort: request.executionSettings.planningReasoningEffort }
       });
       planningThreadId = threadResult.thread?.id;
       if (!planningThreadId) throw new Error('Codex App Server did not return a thread id.');
@@ -292,7 +289,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
           }
         }
       },
-      () => undefined
+      () => undefined,
+      this.spawnProcess
     );
     const timer = setTimeout(() => {
       client.stop();
@@ -301,20 +299,14 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     try {
       await client.initialize();
-      const permissionProfiles = await client.request<PermissionProfileListResult>('permissionProfile/list', {
-        cwd: boundary.rootPath
-      });
-      const requiredProfileId = boundary.writeAllowed ? ':workspace' : ':read-only';
-      const permissionProfile = permissionProfiles.data?.find((profile) => profile.id === requiredProfileId && profile.allowed !== false);
-      if (!permissionProfile?.id) throw new Error(`Codex App Server does not provide the required ${requiredProfileId} permission profile.`);
       const threadResult = await client.request<{ thread?: { id?: string } }>('thread/start', {
         cwd: boundary.rootPath,
-        runtimeWorkspaceRoots: [boundary.rootPath],
         approvalPolicy: 'never',
-        permissions: permissionProfile.id,
         sandbox: boundary.sandbox,
         ephemeral: true,
-        serviceName: 'workflow_studio_execution'
+        serviceName: 'workflow_studio_execution',
+        model: request.modelSettings.model,
+        config: { model_reasoning_effort: request.modelSettings.reasoningEffort }
       });
       providerThreadId = threadResult.thread?.id;
       if (!providerThreadId) throw new Error('Codex App Server did not return a focused-task thread id.');
@@ -322,9 +314,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         threadId: providerThreadId,
         input: [{ type: 'text', text: buildFocusedTaskPrompt(request) }],
         cwd: boundary.rootPath,
-        runtimeWorkspaceRoots: [boundary.rootPath],
         approvalPolicy: 'never',
-        permissions: permissionProfile.id,
         outputSchema: focusedTaskResponseSchema,
         responsesapiClientMetadata: {
           workflow_studio_run_id: request.runId,
@@ -362,7 +352,11 @@ class CodexFallbackAdapter implements CodexAdapter {
   }
 }
 
-export function createCodexPlanningAdapter(): CodexAdapter {
+export function createCodexPlanningAdapter(options: { userId?: string } = {}): CodexAdapter {
+  if (shouldUsePairedRuntime()) {
+    if (!options.userId) return new LocalCodexAdapter();
+    return new PairedCodexRuntimeAdapter(options.userId);
+  }
   if (process.env.CODEX_PROVIDER === 'cli') return new CodexCliAdapter();
   const appServer = new CodexAppServerAdapter();
   if (process.env.CODEX_APP_SERVER_FALLBACK === 'false') return appServer;

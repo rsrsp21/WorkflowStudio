@@ -10,8 +10,8 @@ import { validPlan } from './fixtures';
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs();
   vi.resetModules();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
@@ -19,7 +19,7 @@ afterEach(async () => {
 
 async function authenticatedHeaders() {
   const signupRoute = await import('@/src/app/api/auth/signup/route');
-  const response = await signupRoute.POST(new Request('http://localhost/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Test Builder', email: 'builder@example.com', password: 'password-123', role: 'builder' }) }));
+  const response = await signupRoute.POST(new Request('http://localhost/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Test Builder', email: 'builder@example.com', password: 'password-123', role: 'builder', position: 'Software Developer' }) }));
   const cookie = response.headers.get('set-cookie')?.split(';')[0];
   if (!cookie) throw new Error('Test signup did not return a session cookie.');
   return { 'content-type': 'application/json', cookie };
@@ -97,11 +97,11 @@ describe('generated skill API lifecycle', () => {
   it('registers a referenced installed Codex skill instead of generating a substitute draft', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-installed-skill-'));
     temporaryDirectories.push(directory);
-    const codexHome = path.join(directory, 'codex-home');
+    const codexHome = path.join(directory, '.codex');
     const skillDirectory = path.join(codexHome, 'skills', 'imagegen');
     await mkdir(skillDirectory, { recursive: true });
     await writeFile(path.join(skillDirectory, 'SKILL.md'), '---\nname: imagegen\ndescription: Generate or edit raster images and visual assets.\n---\n', 'utf8');
-    vi.stubEnv('CODEX_HOME', codexHome);
+    vi.stubEnv('WORKFLOW_STUDIO_HOME', directory);
     vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory);
     vi.resetModules();
     const headers = await authenticatedHeaders();

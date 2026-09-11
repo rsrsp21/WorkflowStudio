@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { getCurrentUser } from '@/src/auth/auth';
 import SignOutButton from '@/src/components/sign-out-button';
 import LandingThemeToggle from '@/src/components/landing-theme-toggle';
+import CompanionDownload from '@/src/components/companion-download';
 import styles from './landing.module.css';
 
 type IconName = 'arrow' | 'branch' | 'check' | 'code' | 'eye' | 'folder' | 'lock' | 'play' | 'spark';
@@ -23,12 +24,12 @@ function Icon({ name }: { name: IconName }) {
 }
 
 const capabilities: Array<[IconName, string, string]> = [
-  ['spark', 'Plan with Codex', 'Turn intent, stages, decisions, and constraints into an explicit workflow plan.'],
-  ['branch', 'Review the graph', 'See every agent step, branch, validation path, retry, and approval before anything runs.'],
-  ['code', 'Compose reusable skills', 'Give each node focused instructions, inputs, outputs, and validation criteria.'],
-  ['folder', 'Bind real projects', 'Keep workflows reusable, then select a local project only when you are ready to use one.'],
-  ['lock', 'Control the harness', 'Set workspace access, retries, concurrency, tools, and destructive-action approvals.'],
-  ['eye', 'Follow the evidence', 'Understand what is active, what changed, why it failed, and where a decision is needed.']
+  ['spark', 'Create any workflow', 'Describe the outcome, stages, decisions, approvals, constraints, and outputs for any repeatable process.'],
+  ['branch', 'Resolve what is unclear', 'Answer open questions, regenerate the proposal, or explicitly continue with unresolved items recorded.'],
+  ['check', 'Approve a reusable definition', 'Review the complete graph and publish only the workflows your team is prepared to reuse.'],
+  ['folder', 'Assign it to real projects', 'Keep the approved definition reusable while isolating each project’s inputs, permissions, and history.'],
+  ['lock', 'Control every run', 'Enforce workspace access, allowed tools, retries, loop limits, and required human decisions.'],
+  ['eye', 'Retain the evidence', 'Preserve the exact version, route, decisions, outputs, artifacts, and failures from every execution.']
 ];
 
 export default async function LandingPage() {
@@ -48,12 +49,12 @@ export default async function LandingPage() {
       </nav>
     </header>
 
-    <main>
+    <main id="main-content" tabIndex={-1}>
       <section className={styles.hero}>
         <div className={styles.heroGlow} />
         <div className={styles.heroCopy}>
           <h1><span>Agent workflows</span><span>you can <em>see,</em></span><span><em>shape, and trust.</em></span></h1>
-          <p>A governed workflow studio for Codex agents working on real projects. Design the graph, control the harness, approve the decisions, and follow every run.</p>
+          <p>A governed workflow studio for agent work on real projects. Design the graph, control the harness, approve the decisions, and follow every run.</p>
           <div className={styles.heroActions}>
             <Link className={styles.primaryCta} href={studioHref}>{user ? 'Open studio' : 'Start building'} <Icon name="arrow" /></Link>
             <a className={styles.secondaryCta} href="#how-it-works"><Icon name="play" /> See how it works</a>
@@ -63,6 +64,7 @@ export default async function LandingPage() {
             <span><Icon name="check" /> Explicit approvals</span>
             <span><Icon name="check" /> Traceable execution</span>
           </div>
+          <CompanionDownload />
         </div>
 
         <div className={styles.productStageWrap}>
@@ -79,7 +81,7 @@ export default async function LandingPage() {
               <span><Icon name="eye" /></span>
             </div>
             <div className={styles.canvas}>
-              <div className={`${styles.node} ${styles.nodeOne}`}><i className={styles.nodeIcon}><Icon name="folder" /></i><div><b>Inspect project</b><small>Codex · read-only</small></div><span>Complete</span></div>
+              <div className={`${styles.node} ${styles.nodeOne}`}><i className={styles.nodeIcon}><Icon name="folder" /></i><div><b>Inspect project</b><small>Workspace · read-only</small></div><span>Complete</span></div>
               <div className={`${styles.node} ${styles.nodeTwo}`}><i className={styles.nodeIcon}><Icon name="spark" /></i><div><b>Assess requirements</b><small>Agent · 3 skills</small></div><span>Running</span></div>
               <div className={`${styles.node} ${styles.nodeThree}`}><i className={styles.nodeIcon}><Icon name="branch" /></i><div><b>Validate evidence</b><small>Decision</small></div></div>
               <div className={`${styles.node} ${styles.nodeFour}`}><i className={styles.nodeIcon}><Icon name="lock" /></i><div><b>Human approval</b><small>Required</small></div></div>
@@ -100,19 +102,19 @@ export default async function LandingPage() {
       </section>
 
       <section className={styles.difference}>
-        <p>Not another trigger-and-action builder.</p>
-        <h2>Built for work that requires judgment, evidence, and control.</h2>
+        <p>Creation is open. Reuse is governed.</p>
+        <h2>Turn a personal workflow into a trusted way of working.</h2>
         <div className={styles.comparison}>
-          <div><span>Generic automation</span><strong>Event → transform data → call an app</strong></div>
+          <div><span>Personal workflow</span><strong>Draft any process for your own task or experiment</strong></div>
           <i><Icon name="arrow" /></i>
-          <div className={styles.comparisonActive}><span>Workflow Studio</span><strong>Project → agent work → validation → approval → governed result</strong></div>
+          <div className={styles.comparisonActive}><span>Governed workflow</span><strong>Review → approve → assign to projects → run with controls → retain evidence</strong></div>
         </div>
       </section>
 
       <section className={styles.capabilities} id="capabilities">
         <div className={styles.sectionHeading}>
-          <h2>Everything around the model matters.</h2>
-          <p>Reliable agent behavior comes from the graph, context, constraints, feedback loops, and controls surrounding each model call.</p>
+          <h2>The complete workflow lifecycle, in one place.</h2>
+          <p>Workflow Studio connects process design with approval, project-specific control, execution, and evidence—without limiting what users can create.</p>
         </div>
         <div className={styles.capabilityGrid}>
           {capabilities.map(([icon, title, description], index) => <article key={title}>
@@ -126,14 +128,14 @@ export default async function LandingPage() {
 
       <section className={styles.how} id="how-it-works">
         <div className={styles.howCopy}>
-          <h2>From rough intent to a controlled run.</h2>
-          <p>Workflow Studio separates planning from execution so you can inspect the system before granting it access to a project.</p>
+          <h2>From an idea to a trusted project run.</h2>
+          <p>Anyone can create a draft. Clear review and assignment boundaries determine when it becomes a reusable team procedure.</p>
           <Link href={studioHref}>{user ? 'Open your workflows' : 'Create your first workflow'} <Icon name="arrow" /></Link>
         </div>
         <ol>
-          <li><span>1</span><div><h3>Describe the work</h3><p>Define the outcome, stages, decisions, approvals, rules, and expected artifacts.</p></div></li>
-          <li><span>2</span><div><h3>Resolve the plan</h3><p>Answer Codex’s open questions, inspect generated skills, and validate every graph path.</p></div></li>
-          <li><span>3</span><div><h3>Choose a project and run</h3><p>Grant scoped access, approve sensitive actions, and watch the active path move through the graph.</p></div></li>
+          <li><span>1</span><div><h3>Draft the procedure</h3><p>Describe the result, stages, decisions, approvals, constraints, and evidence the workflow should produce.</p></div></li>
+          <li><span>2</span><div><h3>Resolve and approve</h3><p>Answer open questions, inspect the graph and skills, then approve the reusable definition independently of any project.</p></div></li>
+          <li><span>3</span><div><h3>Assign, run, and trace</h3><p>Select a project, apply scoped permissions and inputs, follow execution, and retain its complete history.</p></div></li>
         </ol>
       </section>
 
@@ -148,10 +150,7 @@ export default async function LandingPage() {
 
     <footer className={styles.footer}>
       <Link className={styles.brand} href={user ? '/studio' : '/'}><Image src="/workflow-studio-logo.png" alt="" width={58} height={30} /><span>Workflow Studio</span></Link>
-      <p>© Endava. All Rights Reserved.</p>
-      <a className={styles.endavaLink} href="https://www.endava.com/" target="_blank" rel="noreferrer" aria-label="Endava">
-        <span className={styles.endavaLogo} aria-hidden="true" />
-      </a>
+      <p>© Workflow Studio. All Rights Reserved.</p>
     </footer>
   </div>;
 }

@@ -10,7 +10,7 @@ export default function LandingThemeToggle({ className }: { className?: string }
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-      setDarkMode(stored ? stored === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches);
+      setDarkMode(stored === 'dark' || ((stored === 'system' || !stored) && window.matchMedia('(prefers-color-scheme: dark)').matches));
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -20,6 +20,7 @@ export default function LandingThemeToggle({ className }: { className?: string }
       const next = !(current ?? document.documentElement.dataset.theme === 'dark');
       document.documentElement.dataset.theme = next ? 'dark' : 'light';
       window.localStorage.setItem(THEME_STORAGE_KEY, next ? 'dark' : 'light');
+      document.cookie = `${THEME_STORAGE_KEY}=${next ? 'dark' : 'light'}; Path=/; Max-Age=31536000; SameSite=Lax`;
       return next;
     });
   }

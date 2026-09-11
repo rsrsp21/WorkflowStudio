@@ -17,8 +17,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs();
   vi.resetModules();
   vi.clearAllMocks();
@@ -28,9 +28,9 @@ afterEach(async () => {
 describe('Phase 4 focused execution API', () => {
   it('executes the next owned node with focused context and persists structured output', async () => {
     const { createSession, createUser } = await import('@/src/auth/auth');
-    const user = createUser({ name: 'Execution owner', email: 'execution@example.com', password: 'password-123', role: 'builder' });
+    const user = await createUser({ name: 'Execution owner', email: 'execution@example.com', password: 'password-123', role: 'builder' });
     if (!user) throw new Error('Could not create user.');
-    const session = createSession(user.id);
+    const session = await createSession(user.id);
     const plan = structuredClone(STARTER_WORKFLOWS[0]);
     plan.planningPrompt = 'SECRET FULL PLANNING PROMPT';
     plan.status = 'approved';
@@ -40,11 +40,11 @@ describe('Phase 4 focused execution API', () => {
     const compiled = compileWorkflowRun(user.id, plan, assignment, []);
     if (!compiled.run) throw new Error(compiled.errors.join(' '));
     const { RunRepository } = await import('@/src/storage/run-repository');
-    new RunRepository().upsert(user.id, compiled.run);
+    await new RunRepository().upsert(user.id, compiled.run);
     const { WorkflowRepository } = await import('@/src/storage/workflow-repository');
     const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
-    new WorkflowRepository().upsert(user.id, plan);
-    const stores = createWorkspaceStores(directory);
+    await new WorkflowRepository().upsert(user.id, plan);
+    const stores = createWorkspaceStores(directory, user.id);
     await Promise.all([stores.projects.writeAll([project]), stores.workflows.writeAll([workflow]), stores.projectWorkflows.writeAll([assignment]), stores.skills.writeAll([])]);
 
     const requests: CodexFocusedTaskRequest[] = [];
@@ -66,7 +66,7 @@ describe('Phase 4 focused execution API', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ runId: compiled.run.id, taskId: `${compiled.run.id}:${plan.nodes[0].id}`, sourcePlanId: plan.id, workflowId: plan.id, assignmentId: assignment.id, projectId: project.id, nodeId: plan.nodes[0].id, prompt: plan.nodes[0].prompt, workspacePath: directory, harness: { sandboxMode: 'read-only' } });
     expect(JSON.stringify(requests[0])).not.toContain(plan.planningPrompt);
-    const persisted = new RunRepository().read(user.id, compiled.run.id);
+    const persisted = await new RunRepository().read(user.id, compiled.run.id);
     expect(persisted?.nodeRuns[0]).toMatchObject({ status: 'completed', output: { result: { accepted: true } }, summary: 'Focused node completed.', providerThreadId: 'thread-focused-api', artifactIds: [`${compiled.run.id}:artifact:1`] });
     expect(persisted?.artifacts[0]).toMatchObject({ nodeId: plan.nodes[0].id, path: path.join(directory, 'focused-result.json'), rootPath: directory, writeAllowed: false });
     expect(persisted?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.completed', 'route.selected']);

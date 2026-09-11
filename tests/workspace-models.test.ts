@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -14,10 +14,13 @@ import {
   type WorkspaceCatalog
 } from '@/src/domain/workspace';
 import { createWorkspaceStores } from '@/src/storage/workspace-stores';
+import { createUser } from '@/src/auth/auth';
+import { resetDatabaseForTests } from '@/src/storage/async-database';
 
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  await resetDatabaseForTests();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -151,10 +154,12 @@ describe('Phase 3 workspace models', () => {
 });
 
 describe('Phase 3 workspace persistence', () => {
-  it('persists each record type in an independent JSON store', async () => {
+  it('persists each record type independently in PostgreSQL', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-p3-'));
     temporaryDirectories.push(directory);
-    const stores = createWorkspaceStores(directory);
+    const user = await createUser({ name: 'Workspace owner', email: `workspace-${crypto.randomUUID()}@example.com`, password: 'password-123', role: 'builder' });
+    if (!user) throw new Error('Could not create workspace owner.');
+    const stores = createWorkspaceStores(directory, user.id);
     const { project, skill, workflow } = validCatalog();
     const assignment = createProjectWorkflow({ project, workflow, selectedSkills: [skill] });
 
@@ -169,6 +174,5 @@ describe('Phase 3 workspace persistence', () => {
     expect(await stores.workflows.readAll()).toEqual([workflow]);
     expect(await stores.skills.readAll()).toEqual([skill]);
     expect(await stores.projectWorkflows.readAll()).toEqual([assignment]);
-    expect(JSON.parse(await readFile(path.join(directory, 'workflow-definitions.json'), 'utf8'))).toEqual([workflow]);
   });
 });

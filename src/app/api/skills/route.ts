@@ -1,25 +1,26 @@
-import path from 'node:path';
+import { studioPaths } from '@/scripts/studio-home.cjs';
 import { NextRequest, NextResponse } from 'next/server';
 import { getRequestUser } from '@/src/auth/auth';
 import { materializeWorkflowSkillDrafts } from '@/src/domain/generated-skills';
 import { createSkill, validateSkill, type Skill } from '@/src/domain/workspace';
 import { WorkflowRepository } from '@/src/storage/workflow-repository';
+import { RunRepository } from '@/src/storage/run-repository';
 import { createWorkspaceStores } from '@/src/storage/workspace-stores';
+import { appendAuditEvent } from '@/src/storage/audit-repository';
 
 export const dynamic = 'force-dynamic';
 
-const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? path.join(process.cwd(), 'data');
-const stores = createWorkspaceStores(dataDirectory);
-const store = stores.skills;
+const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? studioPaths().data;
 const workflowStore = new WorkflowRepository();
 
-async function readSkills(userId?: string): Promise<Skill[]> {
+async function readSkills(userId: string): Promise<Skill[]> {
+  const store = createWorkspaceStores(dataDirectory, userId).skills;
   const stored = await store.readAll();
   const normalized = stored.map((skill) => createSkill({ ...skill, updatedAt: skill.updatedAt }));
   const skills = [...normalized];
   const existingIds = new Set(skills.map((skill) => skill.id));
 
-  const workflows = userId ? workflowStore.readAll(userId) : [];
+  const workflows = await workflowStore.readAll(userId);
   for (const workflow of workflows) {
     const referencedIds = new Set(workflow.nodes.flatMap((node) => node.skillIds));
     const recovered = materializeWorkflowSkillDrafts(workflow, skills).drafts
@@ -33,14 +34,15 @@ async function readSkills(userId?: string): Promise<Skill[]> {
 }
 
 export async function GET(request: Request) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
   return NextResponse.json({ skills: await readSkills(user.id) });
 }
 
 export async function POST(request: Request) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const store = createWorkspaceStores(dataDirectory, user.id).skills;
   const body = (await request.json()) as Partial<Skill> & { instructions?: unknown; name?: unknown };
   if (typeof body.name !== 'string' || typeof body.instructions !== 'string') {
     return NextResponse.json({ errors: ['Skill name and instructions are required.'] }, { status: 400 });
@@ -66,8 +68,10 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const stores = createWorkspaceStores(dataDirectory, user.id);
+  const store = stores.skills;
   const body = (await request.json()) as { id?: string; action?: 'publish' | 'archive' | 'restore' | 'duplicate' };
   if (!body.id || !body.action) return NextResponse.json({ errors: ['Skill id and lifecycle action are required.'] }, { status: 400 });
   const skills = await readSkills(user.id);
@@ -99,10 +103,17 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const stores = createWorkspaceStores(dataDirectory, user.id);
+  const store = stores.skills;
   const id = request.nextUrl.searchParams.get('id')?.trim();
   if (!id) return NextResponse.json({ error: 'Skill id is required.' }, { status: 400 });
+  const activeRun = (await new RunRepository().readAll(user.id)).find((run) =>
+    ['compiled', 'running', 'paused'].includes(run.status)
+    && run.compiledWorkflow.nodes.some((node) => node.skillVersions.some((reference) => reference.skillId === id))
+  );
+  if (activeRun) return NextResponse.json({ errors: [`Cancel or finish active run ${activeRun.id} before deleting this skill.`] }, { status: 409 });
   const skill = await store.remove(id);
   if (!skill) return NextResponse.json({ error: 'Skill was not found.' }, { status: 404 });
   const updatedWorkflowIds = workflowStore.removeSkillReference(user.id, id);
@@ -122,5 +133,6 @@ export async function DELETE(request: NextRequest) {
     return { ...assignment, selectedSkills: assignment.selectedSkills.filter((reference) => reference.skillId !== id), updatedAt: new Date().toISOString() };
   });
   if (updatedAssignmentIds.length) await stores.projectWorkflows.writeAll(updatedAssignments);
+  await appendAuditEvent({ userId: user.id, actor: { id: user.id, name: user.name, role: user.role }, action: 'skill.delete', resourceType: 'skill', resourceId: id, decision: 'deleted', correlationId: id, details: { updatedWorkflowIds, updatedReusableWorkflowIds, updatedAssignmentIds } });
   return NextResponse.json({ skill, updatedWorkflowIds, updatedReusableWorkflowIds, updatedAssignmentIds });
 }

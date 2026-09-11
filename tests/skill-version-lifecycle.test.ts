@@ -7,7 +7,7 @@ import type { Skill } from '@/src/domain/workspace';
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite'); resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database'); await resetDatabaseForTests();
   vi.unstubAllEnvs(); vi.resetModules();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -17,7 +17,7 @@ describe('Phase 3 skill version lifecycle', () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-skill-versions-')); temporaryDirectories.push(directory);
     vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory); vi.resetModules();
     const signup = await import('@/src/app/api/auth/signup/route');
-    const signupResponse = await signup.POST(new Request('http://localhost/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Skill Tester', email: 'skills@example.com', password: 'password-123', role: 'builder' }) }));
+    const signupResponse = await signup.POST(new Request('http://localhost/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Skill Tester', email: 'skills@example.com', password: 'password-123', role: 'builder', position: 'QA Engineer' }) }));
     const headers = { 'content-type': 'application/json', cookie: signupResponse.headers.get('set-cookie')?.split(';')[0] ?? '' };
     const route = await import('@/src/app/api/skills/route');
     const createResponse = await route.POST(new Request('http://localhost/api/skills', { method: 'POST', headers, body: JSON.stringify({ name: 'Evidence review', instructions: 'Review evidence.', author: 'QA', source: 'Internal', compatibility: ['Codex App Server'], estimatedContextTokens: 900 }) }));

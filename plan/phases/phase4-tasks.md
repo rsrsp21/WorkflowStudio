@@ -1,6 +1,6 @@
 # Phase 4 Tasks: Runtime Compilation and Focused Codex Execution
 
-**Parent phase:** [Phase 4 - Mastra runtime and Codex execution](../phase-04-runtime-and-codex.md)  
+**Parent phase:** [Phase 4 - Durable runtime foundation and Codex execution](../phase-04-runtime-and-codex.md)
 **Schedule:** Days 7-8  
 **Outcome:** A validated, approved project assignment can be compiled into a durable run and executed through governed, focused node tasks.
 
@@ -16,12 +16,12 @@
 - Preserve node prompts rather than copying the full planning prompt into every task.
 - Preserve graph edges, retry limits, loop limits, approval gates, selected skill versions, and harness permissions.
 - Preserve assignment input values separately from reusable workflow planning context.
-- Persist compiled runs in SQLite with user ownership.
+- Persist compiled runs in PostgreSQL with user ownership.
 - Reject cross-user assignment/run access.
 
 **Done when:** An authenticated user can compile their own ready assignment into a durable, inspectable run, while draft, invalid, missing, and cross-user assignments are rejected.
 
-**Status:** Done. Versioned compiled workflow, workflow run, and node run contracts are implemented. Ready-only compilation preserves all required identities, focused prompts, and assignment input values; SQLite persists runs by user ID, assignments record run IDs, and tests cover durable compilation, planning-prompt exclusion, draft rejection, and cross-user isolation.
+**Status:** Done. Versioned compiled workflow, workflow run, and node run contracts are implemented. Ready-only compilation preserves all required identities, focused prompts, and assignment input values; PostgreSQL persists runs by user ID, assignments record run IDs, and tests cover durable compilation, planning-prompt exclusion, draft rejection, and cross-user isolation.
 
 ### P4-T02 - Add approval-to-compilation API and UI
 

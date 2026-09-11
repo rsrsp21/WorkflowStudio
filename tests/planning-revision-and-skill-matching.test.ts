@@ -36,6 +36,28 @@ describe('iterative planning and installed skill matching', () => {
     expect(validatePlanningRequest(revision)).toHaveProperty('questionResponses');
   });
 
+  it('requires the planner to verify reachable data flow before returning a graph', () => {
+    const prompt = buildPlanningPrompt(request());
+    expect(prompt).toContain('Every node input must be produced by an earlier reachable node');
+    expect(prompt).toContain('Never require an output from a future or optional branch');
+    expect(prompt).toContain('Give every output key one clear producer');
+    expect(prompt).toContain('Never make a first-pass node require data that exists only after a loop');
+    expect(prompt).toContain('both success and failure outcomes are reachable');
+  });
+
+  it('gives Codex explicit contract feedback during automatic graph repair', () => {
+    const repair: PlanningRequest = {
+      ...request(),
+      previousPlan: validPlan(),
+      previousPlanningThreadId: 'thread-1',
+      graphRepairFeedback: ['Output key has multiple producers: report.']
+    };
+    const prompt = buildPlanningPrompt(repair);
+    expect(prompt).toContain('automatic graph-contract repair pass');
+    expect(prompt).toContain('Output key has multiple producers: report.');
+    expect(prompt).toContain('Return a complete replacement plan');
+  });
+
   it('attaches image generation skills only to nodes that require the capability', () => {
     const plan = validPlan();
     plan.nodes[0] = { ...plan.nodes[0], name: 'Generate UI screen images', prompt: 'Generate polished raster UI mockup images.', outputKeys: ['ui-screen-images'] };
@@ -46,5 +68,23 @@ describe('iterative planning and installed skill matching', () => {
     ]);
     expect(matched.plan.nodes[0].skillIds).toEqual(expect.arrayContaining(['imagegen', 'common-ui-screen-generator']));
     expect(matched.plan.nodes[1].skillIds).not.toContain('imagegen');
+  });
+
+  it('removes an available but capability-incompatible skill proposed by the planner', () => {
+    const plan = validPlan();
+    plan.nodes[0] = {
+      ...plan.nodes[0],
+      name: 'Propose corrected requirements',
+      prompt: 'Write evidence-backed requirement corrections and acceptance criteria.',
+      skillIds: ['common-requirements-generator', 'preset'],
+      inputKeys: ['requirementsInventory'],
+      outputKeys: ['correctedRequirements']
+    };
+    const matched = attachMatchingSkills(plan, [
+      { id: 'common-requirements-generator', name: 'Common requirements generator', description: 'Create and revise structured requirements and acceptance criteria.', source: 'installed-codex' },
+      { id: 'preset', name: 'Preset', description: 'Deploy Azure OpenAI models to an optimal region based on model capacity.', source: 'installed-codex' }
+    ]);
+    expect(matched.plan.nodes[0].skillIds).toContain('common-requirements-generator');
+    expect(matched.plan.nodes[0].skillIds).not.toContain('preset');
   });
 });

@@ -48,11 +48,11 @@ export default function ScreenTransition() {
     <div className="screen-transition-lockup" key={cycle} role="status" aria-label="Loading Workflow Studio">
       <span className="screen-transition-brand">
         <Image className="screen-transition-mark" src="/workflow-studio-logo.png" alt="" width={260} height={142} priority />
-        <span className="screen-transition-copy"><strong>Workflow Studio</strong><small>by <i className="endava-wordmark" /></small></span>
+        <span className="screen-transition-copy"><strong>Workflow Studio</strong></span>
       </span>
       <span className="screen-transition-brand screen-transition-shine" aria-hidden="true">
         <i className="screen-transition-mark-glow" />
-        <span className="screen-transition-copy"><strong>Workflow Studio</strong><small>by <i className="endava-wordmark" /></small></span>
+        <span className="screen-transition-copy"><strong>Workflow Studio</strong></span>
       </span>
     </div>
   </div>;

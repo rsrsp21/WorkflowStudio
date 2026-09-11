@@ -7,6 +7,7 @@ function focusedRequest(): CodexFocusedTaskRequest {
     runId: 'run-1', taskId: 'task-1', sourcePlanId: 'plan-1', workflowId: 'workflow-1', workflowVersion: 2,
     assignmentId: 'assignment-1', projectId: 'project-1', nodeId: 'node-1', nodeName: 'Inspect files', nodeType: 'codex',
     prompt: 'Inspect only the selected project files.', workspacePath: 'C:\\projects\\demo', input: { inventory: ['a.ts'] }, outputKeys: ['findings'], edgeConditions: [], skills: [],
+    modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', modelSource: 'system', reasoningSource: 'system' },
     harness: { sandboxMode: 'read-only', maxRetries: 1, maxLoopIterations: 3, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: ['C:\\projects\\demo'], requireApprovalForDestructiveActions: true }
   };
 }

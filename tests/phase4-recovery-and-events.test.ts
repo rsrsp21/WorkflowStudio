@@ -17,8 +17,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs();
   vi.resetModules();
   await rm(directory, { recursive: true, force: true });
@@ -26,7 +26,7 @@ afterEach(async () => {
 
 async function durableRun() {
   const { createUser } = await import('@/src/auth/auth');
-  const user = createUser({ name: 'Recovery owner', email: `recovery-${crypto.randomUUID()}@example.com`, password: 'password-123', role: 'builder' });
+  const user = await createUser({ name: 'Recovery owner', email: `recovery-${crypto.randomUUID()}@example.com`, password: 'password-123', role: 'builder' });
   if (!user) throw new Error('Could not create recovery owner.');
   const plan = structuredClone(STARTER_WORKFLOWS[0]);
   const project = createProject({ id: 'recovery-project', name: 'Recovery', rootPath: directory, workspaceKind: 'workspace' });
@@ -36,7 +36,7 @@ async function durableRun() {
   if (!result.run) throw new Error(result.errors.join(' '));
   const { RunRepository } = await import('@/src/storage/run-repository');
   const repository = new RunRepository();
-  repository.upsert(user.id, result.run);
+  await repository.upsert(user.id, result.run);
   return { user, plan, run: result.run, repository };
 }
 
@@ -44,35 +44,35 @@ describe('Phase 4 durable events, artifacts, and recovery', () => {
   it('persists structured output, artifacts, provider metadata, and an append-only event journal', async () => {
     const { user, plan, run, repository } = await durableRun();
     const runtime = new SequentialRuntime(repository);
-    runtime.startNext(user.id, run.id, '2026-09-01T02:00:00.000Z');
-    runtime.complete(user.id, run.id, plan.nodes[0].id, {
+    await runtime.startNext(user.id, run.id, '2026-09-01T02:00:00.000Z');
+    await runtime.complete(user.id, run.id, plan.nodes[0].id, {
       output: { result: { accepted: true } }, selectedCondition: 'validation passes', summary: 'Inspection complete.', providerThreadId: 'thread-durable',
       artifacts: [{ path: path.join(directory, 'review.json'), description: 'Review result', rootPath: directory, sandboxMode: 'read-only', writeAllowed: false }]
     }, '2026-09-01T02:00:01.000Z');
 
-    const persisted = repository.read(user.id, run.id);
+    const persisted = await repository.read(user.id, run.id);
     expect(persisted?.nodeRuns[0]).toMatchObject({ status: 'completed', summary: 'Inspection complete.', providerThreadId: 'thread-durable', artifactIds: [`${run.id}:artifact:1`] });
     expect(persisted?.artifacts[0]).toMatchObject({ runId: run.id, nodeId: plan.nodes[0].id, taskId: `${run.id}:${plan.nodes[0].id}`, path: path.join(directory, 'review.json') });
     expect(persisted?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.completed', 'route.selected']);
 
     const rewritten = structuredClone(persisted!);
     rewritten.events.shift();
-    expect(() => repository.upsert(user.id, rewritten)).toThrow('append-only');
+    await expect(repository.upsert(user.id, rewritten)).rejects.toThrow('append-only');
   });
 
   it('recovers an interrupted running node and resumes from durable state', async () => {
     const { user, plan, run, repository } = await durableRun();
-    new SequentialRuntime(repository).startNext(user.id, run.id, '2026-09-01T03:00:00.000Z');
+    await new SequentialRuntime(repository).startNext(user.id, run.id, '2026-09-01T03:00:00.000Z');
 
     const restartedRuntime = new SequentialRuntime(repository);
-    const recovered = restartedRuntime.recover(user.id, run.id, '2026-09-01T03:01:00.000Z');
+    const recovered = await restartedRuntime.recover(user.id, run.id, '2026-09-01T03:01:00.000Z');
     expect(recovered).toMatchObject({ kind: 'retried', run: { status: 'running' }, nodeRun: { nodeId: plan.nodes[0].id, status: 'pending', attempt: 1, error: 'Execution was interrupted before completion and is ready to resume.' } });
-    expect(repository.read(user.id, run.id)?.events.at(-1)?.type).toBe('node.recovered');
+    expect((await repository.read(user.id, run.id))?.events.at(-1)?.type).toBe('node.recovered');
 
     const resumed = await restartedRuntime.executeNext(user.id, run.id, { execute: async () => ({ output: { result: true }, selectedCondition: 'validation passes' }) });
     expect(resumed.kind).toBe('branched');
     expect(resumed.nodeRun).toMatchObject({ status: 'completed', attempt: 2 });
-    expect(repository.read(user.id, run.id)?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.recovered', 'node.started', 'node.completed', 'route.selected']);
+    expect((await repository.read(user.id, run.id))?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.recovered', 'node.started', 'node.completed', 'route.selected']);
   });
 
   it('hydrates pre-journal runs without losing their existing runtime state', async () => {
@@ -80,6 +80,7 @@ describe('Phase 4 durable events, artifacts, and recovery', () => {
     const legacy = structuredClone(run) as unknown as Record<string, unknown>;
     delete legacy.events;
     delete legacy.artifacts;
+    delete legacy.runtimeEngine;
     const compiled = legacy.compiledWorkflow as Record<string, unknown>;
     delete compiled.assignmentInputs;
     for (const node of legacy.nodeRuns as Array<Record<string, unknown>>) delete node.artifactIds;
@@ -89,5 +90,6 @@ describe('Phase 4 durable events, artifacts, and recovery', () => {
     expect(hydrated.artifacts).toEqual([]);
     expect(hydrated.compiledWorkflow.assignmentInputs).toEqual({});
     expect(hydrated.nodeRuns.every((node) => Array.isArray(node.artifactIds))).toBe(true);
+    expect(hydrated.runtimeEngine).toEqual({ name: 'legacy', version: 1 });
   });
 });

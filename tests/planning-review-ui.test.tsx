@@ -37,6 +37,11 @@ describe('planning review UI', () => {
     }));
     expect(html).toContain('Continue with unresolved questions');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Re-plan with answers<\/button>/);
+    expect(html).toContain('Proposed workflow');
+    expect(html).toContain('Receives');
+    expect(html).toContain('Produces');
+    expect(html).toContain('Will be created');
+    expect(html).not.toContain('document-review</small>');
   });
 
   it('offers regeneration or the original graph after all questions are answered', () => {

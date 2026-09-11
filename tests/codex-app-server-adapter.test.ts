@@ -1,8 +1,8 @@
+import { ensureStudioHome } from '@/scripts/studio-home.cjs';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
-vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+const spawnMock = vi.fn();
 
 import { CodexAppServerAdapter } from '@/src/adapters/codex-app-server-adapter';
 import type { CodexFocusedTaskRequest } from '@/src/adapters/codex-adapter';
@@ -15,7 +15,7 @@ describe('Codex App Server planning adapter', () => {
     spawnMock.mockReset();
   });
 
-  it('initializes the experimental protocol and runs a restricted read-only planning turn', async () => {
+  it('initializes the stable protocol and runs a restricted read-only planning turn', async () => {
     const stdout = new EventEmitter();
     const stderr = new EventEmitter();
     const requests: Array<Record<string, unknown>> = [];
@@ -33,7 +33,6 @@ describe('Codex App Server planning adapter', () => {
             { method: 'remoteControl/status/changed', params: { status: 'disabled' } },
             { method: 'mcpServer/startupStatus/updated', params: { name: 'codex_apps', status: 'starting' } }
           );
-          if (method === 'permissionProfile/list') emit({ id: message.id, result: { data: [{ id: ':read-only', allowed: true }], nextCursor: null } });
           if (method === 'thread/start') {
             stderr.emit('data', Buffer.from('WARN codex_core::shell_snapshot: Failed to create shell snapshot for powershell: Shell snapshot not supported yet for PowerShell\n'));
             emit({ id: message.id, result: { thread: { id: 'thread-app-server' } } });
@@ -55,13 +54,13 @@ describe('Codex App Server planning adapter', () => {
     const request = {
       workflowName: 'App Server test',
       planningPrompt: 'Return a plan.',
-      workspacePath: process.cwd(),
+      workspacePath: ensureStudioHome().projects,
       constraints: [],
       outputRequirements: [],
       executionSettings: DEFAULT_PLANNING_EXECUTION_SETTINGS
     };
     const events: Array<{ type: string; message?: string; raw?: string }> = [];
-    const result = await new CodexAppServerAdapter().createPlanningThread(request, (event) => events.push(event));
+    const result = await new CodexAppServerAdapter(spawnMock as never).createPlanningThread(request, (event) => events.push(event));
 
     expect(result).toMatchObject({
       ok: true,
@@ -70,14 +69,13 @@ describe('Codex App Server planning adapter', () => {
     expect(spawnMock.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['app-server', '--listen', 'stdio://']));
 
     const initialize = requests.find((message) => message.method === 'initialize');
-    expect(initialize).toMatchObject({ params: { capabilities: { experimentalApi: true, optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] } } });
+    expect(initialize).toMatchObject({ params: { capabilities: { optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] } } });
+    expect((initialize?.params as Record<string, unknown>).experimentalApi).toBeUndefined();
     expect(requests.some((message) => message.method === 'initialized' && message.id === undefined)).toBe(true);
-
-    const profileList = requests.find((message) => message.method === 'permissionProfile/list');
-    expect(profileList).toMatchObject({ params: { cwd: process.cwd() } });
+    expect(requests.some((message) => message.method === 'permissionProfile/list')).toBe(false);
 
     const threadStart = requests.find((message) => message.method === 'thread/start');
-    expect(threadStart).toMatchObject({ params: { approvalPolicy: 'never', permissions: ':read-only' } });
+    expect(threadStart).toMatchObject({ params: { approvalPolicy: 'never', sandbox: 'read-only' } });
 
     const turnStart = requests.find((message) => message.method === 'turn/start');
     expect(turnStart).toMatchObject({
@@ -101,8 +99,9 @@ describe('Codex App Server planning adapter', () => {
     const focused: CodexFocusedTaskRequest = {
       runId: 'run-focused', taskId: 'run-focused:inspect', sourcePlanId: 'plan-focused', workflowId: 'workflow-focused', workflowVersion: 1,
       assignmentId: 'assignment-focused', projectId: 'project-focused', nodeId: 'inspect', nodeName: 'Inspect', nodeType: 'codex', prompt: 'Inspect evidence.',
-      workspacePath: process.cwd(), input: {}, outputKeys: ['findings'], edgeConditions: [], skills: [],
-      harness: { sandboxMode: 'read-only', maxRetries: 1, maxLoopIterations: 3, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: [process.cwd()], requireApprovalForDestructiveActions: true }
+      workspacePath: ensureStudioHome().projects, input: {}, outputKeys: ['findings'], edgeConditions: [], skills: [],
+      modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', modelSource: 'system', reasoningSource: 'system' },
+      harness: { sandboxMode: 'read-only', maxRetries: 1, maxLoopIterations: 3, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: [ensureStudioHome().projects], requireApprovalForDestructiveActions: true }
     };
     const final = JSON.stringify({
       outputs: [{ key: 'findings', valueJson: JSON.stringify(['evidence']) }], selectedCondition: '', summary: 'done', artifacts: [],
@@ -114,7 +113,6 @@ describe('Codex App Server planning adapter', () => {
       requests.push(message);
       queueMicrotask(() => {
         if (message.method === 'initialize') emit({ id: message.id, result: { userAgent: 'test' } });
-        if (message.method === 'permissionProfile/list') emit({ id: message.id, result: { data: [{ id: ':read-only', allowed: true }, { id: ':workspace', allowed: true }], nextCursor: null } });
         if (message.method === 'thread/start') emit({ id: message.id, result: { thread: { id: 'thread-focused' } } });
         if (message.method === 'turn/start') emit(
           { id: message.id, result: { turn: { id: 'turn-focused', status: 'inProgress', items: [] } } },
@@ -127,8 +125,9 @@ describe('Codex App Server planning adapter', () => {
     const child = Object.assign(new EventEmitter(), { stdout, stderr, stdin, kill: vi.fn() });
     spawnMock.mockReturnValue(child);
 
-    await expect(new CodexAppServerAdapter().runFocusedTask(focused)).resolves.toMatchObject({ output: { findings: ['evidence'] }, providerThreadId: 'thread-focused' });
-    expect(requests.find((message) => message.method === 'thread/start')).toMatchObject({ params: { cwd: process.cwd(), runtimeWorkspaceRoots: [process.cwd()], approvalPolicy: 'never', permissions: ':read-only', sandbox: 'read-only', ephemeral: true } });
+    await expect(new CodexAppServerAdapter(spawnMock as never).runFocusedTask(focused)).resolves.toMatchObject({ output: { findings: ['evidence'] }, providerThreadId: 'thread-focused' });
+    expect(requests.find((message) => message.method === 'thread/start')).toMatchObject({ params: { cwd: ensureStudioHome().projects, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true } });
+    expect(requests.some((message) => message.method === 'permissionProfile/list')).toBe(false);
     expect(requests.find((message) => message.method === 'turn/start')).toMatchObject({ params: { threadId: 'thread-focused', outputSchema: { type: 'object' }, responsesapiClientMetadata: { workflow_studio_run_id: focused.runId, workflow_studio_task_id: focused.taskId, workflow_studio_node_id: focused.nodeId } } });
     expect(child.kill).toHaveBeenCalledOnce();
   });

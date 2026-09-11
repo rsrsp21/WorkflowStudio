@@ -15,6 +15,7 @@ function focusedRequest(sandboxMode: 'read-only' | 'workspace' | 'isolated' = 'r
     runId: 'run-boundary', taskId: 'run-boundary:inspect', sourcePlanId: 'plan-boundary', workflowId: 'workflow-boundary', workflowVersion: 1,
     assignmentId: 'assignment-boundary', projectId: 'project-boundary', nodeId: 'inspect', nodeName: 'Inspect', nodeType: 'codex', prompt: 'Inspect the approved root.',
     workspacePath: rootPath, input: {}, outputKeys: ['result'], edgeConditions: [], skills: [],
+    modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', modelSource: 'system', reasoningSource: 'system' },
     harness: { sandboxMode, maxRetries: 0, maxLoopIterations: 1, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: [rootPath], requireApprovalForDestructiveActions: true }
   };
 }

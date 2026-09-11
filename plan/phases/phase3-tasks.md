@@ -26,12 +26,12 @@
 - Support selecting an existing folder and creating/selecting an empty folder.
 - Detect empty folders, existing repositories, and existing non-development workspaces.
 - Keep planning inspection read-only for existing folders.
-- Use a controlled browser-mode folder flow and a native Electron picker when available.
+- Use a controlled browser-mode folder flow and companion folder selection.
 - Require explicit confirmation of the project root when a user chooses `Use workflow`, before assignment or execution.
 
 **Done when:** A user can select or create a project folder and see exactly which root will be used.
 
-**Status:** Done for workspace infrastructure. Read-only inspection, empty/repository/general-workspace detection, saved projects, controlled browser navigation, optional Electron selection, and local-root autofill exist. The active dashboard now opens project selection from `Use workflow`; workflow creation no longer requires or displays a project root.
+**Status:** Done for workspace infrastructure. Read-only inspection, empty/repository/general-workspace detection, saved projects, controlled browser navigation, companion folder selection, and local-root autofill exist. The active dashboard now opens project selection from `Use workflow`; workflow creation no longer requires or displays a project root.
 
 ### P3-T03 — Build reusable workflow library
 
@@ -204,7 +204,7 @@
 | Task | Depends on |
 | --- | --- |
 | P3-T01 | Phase 1 domain model and Phase 2 planning contract |
-| P3-T02 | P3-T01; the optional native picker also uses the Electron shell from P2-T04 |
+| P3-T02 | P3-T01 |
 | P3-T03 | P3-T01 |
 | P3-T04 | P3-T01, P3-T02, P3-T03 |
 | P3-T05 | P3-T01 |

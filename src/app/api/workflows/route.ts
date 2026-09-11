@@ -1,4 +1,4 @@
-import path from 'node:path';
+import { studioPaths } from '@/scripts/studio-home.cjs';
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getRequestUser } from '@/src/auth/auth';
@@ -6,16 +6,17 @@ import { materializeWorkflowSkillDrafts } from '@/src/domain/generated-skills';
 import { createWorkflowDraft, workflowExternalInputKeys, type WorkflowDraftInput, type WorkflowPlan } from '@/src/domain/models';
 import { evaluateLifecycleTransition, isWorkflowLifecycleAction, type WorkflowLifecycleAction } from '@/src/domain/lifecycle-policy';
 import { createSkill, createWorkflow, validateSkill } from '@/src/domain/workspace';
-import { discoverInstalledCodexSkills, installedSkillAsWorkspaceSkill } from '@/src/storage/codex-skill-catalog';
+import { discoverUserCodexSkills, installedSkillAsWorkspaceSkill } from '@/src/storage/codex-skill-catalog';
 import { WorkflowRepository } from '@/src/storage/workflow-repository';
+import { RunRepository } from '@/src/storage/run-repository';
 import { createWorkspaceStores } from '@/src/storage/workspace-stores';
 import { requestFingerprint } from '@/src/server/request-fingerprint';
+import { appendAuditEvent } from '@/src/storage/audit-repository';
+import { canPerformGovernedAction } from '@/src/domain/authorization';
 
 export const dynamic = 'force-dynamic';
-const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? path.join(process.cwd(), 'data');
+const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? studioPaths().data;
 const store = new WorkflowRepository();
-const workspaceStores = createWorkspaceStores(dataDirectory);
-const skillStore = workspaceStores.skills;
 
 function revisionFingerprint(plan: Partial<WorkflowPlan>) {
   return requestFingerprint({
@@ -41,15 +42,17 @@ function appendMutationReceipt(receipts: Record<string, string> | undefined, key
 }
 
 export async function GET(request: Request) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
-  const saved = store.readAll(user.id);
+  const saved = await store.readAll(user.id);
   return NextResponse.json({ workflows: saved });
 }
 
 export async function POST(request: Request) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const workspaceStores = createWorkspaceStores(dataDirectory, user.id);
+  const skillStore = workspaceStores.skills;
   const parsed = await request.json().catch(() => null);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return NextResponse.json({ errors: ['Workflow request body must be a JSON object.'] }, { status: 400 });
   const body = parsed as WorkflowDraftInput & { lifecycleAction?: WorkflowLifecycleAction; idempotencyKey?: string; expectedUpdatedAt?: string };
@@ -59,10 +62,11 @@ export async function POST(request: Request) {
   if (body.expectedUpdatedAt !== undefined && (typeof body.expectedUpdatedAt !== 'string' || Number.isNaN(Date.parse(body.expectedUpdatedAt)))) return NextResponse.json({ errors: ['Expected workflow update time is invalid.'] }, { status: 400 });
   if (body.lifecycleAction !== undefined && !isWorkflowLifecycleAction(body.lifecycleAction)) return NextResponse.json({ errors: ['Workflow lifecycle action is invalid.'] }, { status: 400 });
   const action: WorkflowLifecycleAction = body.lifecycleAction ?? 'save-draft';
+  if (action === 'approve-definition' && !canPerformGovernedAction(user, 'approve-definition')) return NextResponse.json({ errors: ['Reviewer or administrator role is required to approve a workflow definition.'] }, { status: 403 });
   const mutationFingerprint = requestFingerprint({ ...body, lifecycleAction: action, idempotencyKey: undefined, expectedUpdatedAt: undefined });
   const workflowId = body.id ?? (body.idempotencyKey ? `workflow_${createHash('sha256').update(`${user.id}:${body.idempotencyKey.trim()}`).digest('hex').slice(0, 32)}` : undefined);
   const now = new Date().toISOString();
-  const existing = workflowId ? store.readAll(user.id).find((candidate) => candidate.id === workflowId) : undefined;
+  const existing = workflowId ? (await store.readAll(user.id)).find((candidate) => candidate.id === workflowId) : undefined;
   const idempotencyKey = body.idempotencyKey?.trim();
   const existingReceipt = existing && idempotencyKey ? existing.mutationReceipts?.[idempotencyKey] ?? (existing.lastMutationKey === idempotencyKey ? existing.lastMutationFingerprint : undefined) : undefined;
   if (existing && idempotencyKey && (existingReceipt || existing.lastMutationKey === idempotencyKey)) {
@@ -91,12 +95,18 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ errors: ['Workflow payload contains malformed fields.'] }, { status: 400 });
   }
-  const ownerId = store.ownerId(draft.id);
+  const ownerId = await store.ownerId(draft.id);
   if (ownerId && ownerId !== user.id) return NextResponse.json({ error: 'Workflow was not found.' }, { status: 404 });
   const existingSkills = await skillStore.readAll();
   const referencedSkillIds = new Set(draft.nodes.flatMap((node) => node.skillIds));
   const existingSkillIds = new Set(existingSkills.map((skill) => skill.id));
-  const attachedSkills = (await discoverInstalledCodexSkills())
+  let installedSkills;
+  try {
+    installedSkills = await discoverUserCodexSkills(user.id);
+  } catch (error) {
+    return NextResponse.json({ errors: [error instanceof Error ? error.message : 'The paired Codex runtime could not provide its skill catalog.'] }, { status: 503 });
+  }
+  const attachedSkills = installedSkills
     .filter((skill) => referencedSkillIds.has(skill.id) && !existingSkillIds.has(skill.id))
     .map(installedSkillAsWorkspaceSkill);
   const availableSkills = [...existingSkills, ...attachedSkills];
@@ -108,7 +118,7 @@ export async function POST(request: Request) {
   if (skillErrors.length) return NextResponse.json({ errors: skillErrors }, { status: 400 });
   if (attachedSkills.length || createdSkills.length) await skillStore.writeAll([...availableSkills, ...createdSkills]);
   try {
-    store.upsert(user.id, materialized.plan);
+    await store.upsert(user.id, materialized.plan, body.expectedUpdatedAt);
     await workspaceStores.workflows.upsert(createWorkflow({
       id: materialized.plan.id,
       name: materialized.plan.name,
@@ -132,15 +142,19 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const workspaceStores = createWorkspaceStores(dataDirectory, user.id);
   const id = request.nextUrl.searchParams.get('id')?.trim();
   if (!id) return NextResponse.json({ error: 'Workflow id is required.' }, { status: 400 });
-  const workflow = store.remove(user.id, id);
+  const activeRun = (await new RunRepository().readAll(user.id)).find((run) => run.workflowId === id && ['compiled', 'running', 'paused'].includes(run.status));
+  if (activeRun) return NextResponse.json({ errors: [`Cancel or finish active run ${activeRun.id} before deleting this workflow.`] }, { status: 409 });
+  const workflow = await store.remove(user.id, id);
   if (!workflow) return NextResponse.json({ error: 'Workflow was not found.' }, { status: 404 });
   await workspaceStores.workflows.remove(id);
   const assignments = await workspaceStores.projectWorkflows.readAll();
   const removedAssignmentIds = assignments.filter((assignment) => assignment.workflowId === id).map((assignment) => assignment.id);
   if (removedAssignmentIds.length) await workspaceStores.projectWorkflows.writeAll(assignments.filter((assignment) => assignment.workflowId !== id));
+  await appendAuditEvent({ userId: user.id, actor: { id: user.id, name: user.name, role: user.role }, action: 'workflow.delete', resourceType: 'workflow', resourceId: id, decision: 'deleted', correlationId: id, details: { removedAssignmentIds } });
   return NextResponse.json({ workflow, removedAssignmentIds });
 }

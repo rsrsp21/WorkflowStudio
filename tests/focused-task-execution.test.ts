@@ -11,6 +11,7 @@ function request(): CodexFocusedTaskRequest {
     assignmentId: 'assignment-1', projectId: 'project-1', nodeId: 'inspect', nodeName: 'Inspect project', nodeType: 'codex',
     prompt: 'Inspect the project evidence.', workspacePath: 'C:\\projects\\demo', input: { inventory: ['requirements.md'] }, outputKeys: ['findings'], edgeConditions: [],
     skills: [{ id: 'review-skill', name: 'Review evidence', version: 2, instructions: 'Link every finding to evidence.', requiredContext: ['inventory'], requiredPermissions: [], validationCriteria: ['Every finding has evidence.'] }],
+    modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', modelSource: 'system', reasoningSource: 'system' },
     harness: { sandboxMode: 'read-only', maxRetries: 1, maxLoopIterations: 3, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: ['C:\\projects\\demo'], requireApprovalForDestructiveActions: true }
   };
 }
@@ -49,7 +50,7 @@ describe('focused Codex task execution', () => {
     const skill = createSkill({ id: 'review-skill', familyId: 'review-skill', name: 'Review evidence', version: 2, status: 'published', instructions: 'Link every finding to evidence.', requiredContext: ['inventory'], validationCriteria: ['Every finding has evidence.'] });
     const task: FocusedNodeTask = {
       runId: 'run-1', taskId: 'run-1:inspect',
-      node: { id: 'inspect', name: 'Inspect project', type: 'codex', focusedPrompt: 'Inspect the project evidence.', skillVersions: [{ skillId: skill.id, version: skill.version }], inputKeys: ['inventory'], outputKeys: ['findings'], retryLimit: 1, requiresApproval: false },
+      node: { id: 'inspect', name: 'Inspect project', type: 'codex', focusedPrompt: 'Inspect the project evidence.', skillVersions: [{ skillId: skill.id, version: skill.version }], inputKeys: ['inventory'], outputKeys: ['findings'], retryLimit: 1, requiresApproval: false, modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', modelSource: 'system', reasoningSource: 'system' } },
       input: { inventory: ['requirements.md'] }, edgeConditions: [], harness: request().harness,
       context: { userId: 'user-1', projectId: 'project-1', workflowId: 'workflow-1', workflowVersion: 3, assignmentId: 'assignment-1', sourcePlanId: 'plan-1', rootPath: 'C:\\projects\\demo' }
     };

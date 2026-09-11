@@ -29,36 +29,38 @@ describe('Phase 4 compilation UI', () => {
     expect(html).toContain('Compiled run');
     expect(html).toContain('Execution identity');
     expect(html).toContain('Compiled node tasks');
-    expect(html).toContain('Focused execution');
+    expect(html).toContain('Workflow runner');
     expect(html).toContain('Route decisions');
     expect(html).toContain('Loop usage');
     expect(html).toContain('Artifacts');
     expect(html).toContain('Execution history');
-    expect(html).toContain('Run next node');
-    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Run next node<\/button>/);
+    expect(html).toContain('Run workflow');
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Run workflow<\/button>/);
     expect(html).toContain(run.compiledWorkflow.nodes[0].focusedPrompt);
     expect(html).not.toContain(planningPrompt);
   });
 
   it('connects approved graph compilation to the protected run route', async () => {
-    const [graphPage, runRoute, executionControl, executionRoute, recoveryRoute] = await Promise.all([
+    const [graphPage, runRoute, executionControl, executionRoute, recoveryRoute, summaryPage] = await Promise.all([
       readFile(path.join(process.cwd(), 'src/components/workflow-graph-page.tsx'), 'utf8'),
       readFile(path.join(process.cwd(), 'src/app/runs/[runId]/page.tsx'), 'utf8'),
       readFile(path.join(process.cwd(), 'src/components/run-execution-control.tsx'), 'utf8'),
       readFile(path.join(process.cwd(), 'src/app/api/runs/[runId]/execute/route.ts'), 'utf8'),
-      readFile(path.join(process.cwd(), 'src/app/api/runs/[runId]/recover/route.ts'), 'utf8')
+      readFile(path.join(process.cwd(), 'src/app/api/runs/[runId]/recover/route.ts'), 'utf8'),
+      readFile(path.join(process.cwd(), 'src/components/run-summary-page.tsx'), 'utf8')
     ]);
     expect(graphPage).toContain("fetch('/api/runs'");
     expect(graphPage).toContain('Compile run');
     expect(graphPage).toContain('Unsaved editor changes are not included');
     expect(graphPage).toContain('router.push(`/runs/${encodeURIComponent(result.run.id)}`)');
     expect(runRoute).toContain('requirePageUser()');
-    expect(runRoute).toContain('new RunRepository().read(user.id, runId)');
+    expect(runRoute).toContain('await new RunRepository().read(user.id, runId)');
     expect(executionControl).toContain("'execute' | 'recover'");
     expect(executionControl).toContain('/${endpoint}');
     expect(executionRoute).toContain('getRequestUser(request)');
-    expect(executionRoute).toContain('new SequentialRuntime(runs).executeNext');
+    expect(executionRoute).toContain('adapter.start(executionRun.mastra.workflowId');
     expect(recoveryRoute).toContain('getRequestUser(request)');
     expect(recoveryRoute).toContain('.recover(user.id, runId)');
+    expect(summaryPage).toContain('Review output');
   });
 });

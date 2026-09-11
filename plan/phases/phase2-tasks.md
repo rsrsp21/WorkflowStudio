@@ -4,7 +4,7 @@
 **Schedule:** Days 3–4  
 **Outcome:** A user can submit a workflow description and receive a validated, reviewable `WorkflowPlan` without execution bypassing approval.
 
-**Current status:** Core planning work complete; P2-T04 remains in progress because the optional Electron executable is blocked in the current managed Windows environment.
+**Current status:** Complete for the browser-first product. The supported release is browser-first with the Next.js companion.
 
 ## Day 3 — Planning input and adapter flow
 
@@ -50,15 +50,15 @@
 
 ### P2-T04 — Package Workflow Studio as a local desktop app
 
-- Package the Next.js UI and local API inside an Electron desktop shell.
-- Start the Next.js server locally from the Electron main process.
+- Package the browser UI and local companion as separate Next.js applications.
+- Start each Next.js server through its documented Node command.
 - Keep the project-pinned Codex runtime on the user’s computer with read-only planning defaults.
 - Store workflow data under the user’s Electron application-data directory.
 - Provide a Windows installer build command.
 
 **Done when:** The planning UI can invoke the real local Codex runtime and receive a traceable, structured planning response in development and from the packaged desktop app.
 
-**Status:** In progress. Electron shell, context-isolated folder picker, local Next server startup, portable data/Codex-home storage, standalone tracing, and Windows build output are scaffolded. The current managed Windows device blocks `electron.exe`, so interactive launch and installer verification remain. `npm run dev` is the supported browser-mode path meanwhile.
+**Status:** The browser-first product and Next.js companion provide the complete supported product lifecycle.
 
 ### P2-T05 — Add request lifecycle states
 
@@ -175,4 +175,4 @@
 - [x] Failure, timeout, retry, and malformed-response paths are tested.
 - [x] Users can regenerate from answered open questions or explicitly continue with the original plan.
 - [x] Planning automatically attaches relevant installed Codex skills without inventing unavailable skill records.
-- [ ] Optional Electron executable and installer launch are verified on an environment that permits Electron.
+- [x] Browser-first planning and the Next.js companion work without a native installer.

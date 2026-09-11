@@ -3,8 +3,10 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { Skill } from '@/src/domain/workspace';
+import { SKILL_CREATION_EXAMPLES } from '@/src/domain/creation-examples';
 import StudioPageShell from './studio-page-shell';
 import BackButton from './back-button';
+import SelectField from './select-field';
 
 type SkillForm = {
   id?: string; name: string; description: string; instructions: string; triggers: string; requiredContext: string;
@@ -28,6 +30,7 @@ export default function SkillEditorPage({ skillId, suggestedName = '', returnTo 
   const [loading, setLoading] = useState(Boolean(skillId));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [skillExampleId, setSkillExampleId] = useState('');
 
   useEffect(() => {
     if (!skillId) return;
@@ -39,6 +42,14 @@ export default function SkillEditorPage({ skillId, suggestedName = '', returnTo 
   }, [skillId]);
 
   function update<K extends keyof SkillForm>(field: K, value: SkillForm[K]) { setForm((current) => ({ ...current, [field]: value })); }
+
+  function applySkillExample(exampleId: string) {
+    setSkillExampleId(exampleId);
+    const example = SKILL_CREATION_EXAMPLES.find((candidate) => candidate.id === exampleId);
+    if (!example) return;
+    setForm({ name: example.name, description: example.description, instructions: example.instructions, triggers: example.triggers, requiredContext: example.requiredContext, inputs: example.inputs, outputs: example.outputs, requiredPermissions: example.requiredPermissions, validationCriteria: example.validationCriteria, source: example.source, author: example.author, compatibility: example.compatibility, estimatedContextTokens: example.estimatedContextTokens });
+    setError('');
+  }
 
   async function save(publishAfterSave = false) {
     setSaving(true); setError('');
@@ -61,6 +72,7 @@ export default function SkillEditorPage({ skillId, suggestedName = '', returnTo 
     <section className="route-heading"><div><BackButton onClick={() => router.push(safeReturnTo)}>Back</BackButton><h1>{skillId ? `Edit ${form.name || 'skill'}` : 'Create skill'}</h1><p>{form.status === 'published' ? `Version ${form.version} is immutable. Saving creates version ${(form.version ?? 0) + 1}.` : returningToGraph ? 'Review this generated skill, then publish it so it can be selected for the assignment.' : 'Define the capability contract, metadata, permissions, and validation criteria.'}</p></div></section>
     {error && <p className="route-banner error">{error}</p>}
     {loading ? <div className="route-state"><strong>Loading skill…</strong></div> : <section className="skill-page-editor">
+      {!skillId && <div className="editor-example-bar"><div><strong>Start from a skill example</strong><p>Choose a reusable capability pattern, then adapt its contract before publishing.</p></div><div className="example-select skill-example-select"><SelectField ariaLabel="Use a skill creation example" value={skillExampleId} options={[{ value: '', label: 'Use skill example' }, ...SKILL_CREATION_EXAMPLES.map((example) => ({ value: example.id, label: example.label }))]} onChange={applySkillExample} /></div></div>}
       <div className="skill-form">
         <div><label htmlFor="skill-name">Name</label><input id="skill-name" value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="e.g. Requirements quality review" /></div>
         <div><label htmlFor="skill-description">Description</label><input id="skill-description" value={form.description} onChange={(event) => update('description', event.target.value)} placeholder="What this skill does and when to use it" /></div>

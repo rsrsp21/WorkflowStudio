@@ -1,3 +1,4 @@
+import { assertStudioProject, ensureStudioHome } from '@/scripts/studio-home.cjs';
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ProjectFolderInspection, ProjectFolderListing } from '@/src/domain/workspace';
@@ -15,7 +16,7 @@ export class ProjectFolderError extends Error {
 function resolveAbsoluteDirectoryPath(value: string): string {
   const candidate = value.trim();
   if (!candidate || !path.isAbsolute(candidate)) throw new ProjectFolderError('Project folder path must be absolute.', 'INVALID_PATH');
-  return path.normalize(candidate);
+  try { return assertStudioProject(candidate); } catch (error) { throw new ProjectFolderError(error instanceof Error ? error.message : 'Project is outside Workflow Studio.', 'ACCESS_DENIED'); }
 }
 
 function mapFileSystemError(error: unknown, rootPath: string): never {
@@ -40,7 +41,7 @@ export async function inspectProjectFolder(value: string): Promise<ProjectFolder
   const rootPath = resolveAbsoluteDirectoryPath(value);
   await assertDirectory(rootPath);
   try {
-    const entries = await readdir(rootPath, { withFileTypes: true });
+    const entries = await readdir(/* turbopackIgnore: true */ rootPath, { withFileTypes: true });
     const directoryCount = entries.filter((entry) => entry.isDirectory()).length;
     const fileCount = entries.filter((entry) => entry.isFile()).length;
     const hasGitMetadata = entries.some((entry) => entry.name.toLowerCase() === '.git');
@@ -63,14 +64,14 @@ export async function listProjectFolders(value: string): Promise<ProjectFolderLi
   const rootPath = resolveAbsoluteDirectoryPath(value);
   await assertDirectory(rootPath);
   try {
-    const entries = await readdir(rootPath, { withFileTypes: true });
+    const entries = await readdir(/* turbopackIgnore: true */ rootPath, { withFileTypes: true });
     const parent = path.dirname(rootPath);
     return {
       rootPath,
-      parentPath: parent === rootPath ? null : parent,
+      parentPath: rootPath === ensureStudioHome().projects ? null : parent,
       directories: entries
         .filter((entry) => entry.isDirectory())
-        .map((entry) => ({ name: entry.name, path: path.join(rootPath, entry.name) }))
+        .map((entry) => ({ name: entry.name, path: path.join(/* turbopackIgnore: true */ rootPath, entry.name) }))
         .sort((left, right) => left.name.localeCompare(right.name)),
       inspectionMode: 'read-only'
     };
@@ -86,7 +87,7 @@ export async function createEmptyProjectFolder(parentValue: string, folderNameVa
   if (!folderName || folderName === '.' || folderName === '..' || /[\\/:*?"<>|]/.test(folderName)) {
     throw new ProjectFolderError('New folder name must be a single valid directory name.', 'INVALID_PATH');
   }
-  const rootPath = path.join(parentPath, folderName);
+  const rootPath = path.join(/* turbopackIgnore: true */ parentPath, folderName);
   if (path.dirname(rootPath) !== parentPath) throw new ProjectFolderError('New project folder must be created directly inside the current directory.', 'INVALID_PATH');
   try {
     await mkdir(rootPath, { recursive: false });

@@ -17,7 +17,7 @@
 | P1-T07 | Add responsive enterprise UI, icons, and themes | Done |
 | P1-T08 | Verify development and production builds | Done |
 | P1-T09 | Add public landing, authentication, and account-aware navigation | Done |
-| P1-T10 | Add SQLite users, secure sessions, and workflow ownership | Done |
+| P1-T10 | Add PostgreSQL users, secure sessions, and workflow ownership | Done |
 | P1-T11 | Standardize product navigation, icons, placeholders, and scrolling | Done |
 
 ## Detailed tasks
@@ -58,7 +58,7 @@
 - Support reading all records and upserting by ID.
 - Keep generated local records out of source control.
 
-**Status:** Done. Projects, skills, and supporting workspace records use the recoverable JSON store in [json-store.ts](../../src/storage/json-store.ts). Users, sessions, and user-owned workflow plans use SQLite through [sqlite.ts](../../src/storage/sqlite.ts) and [workflow-repository.ts](../../src/storage/workflow-repository.ts).
+**Status:** Done. Projects, skills, and supporting workspace records use the PostgreSQL workspace repositories. Users, sessions, and user-owned workflow plans use the asynchronous PostgreSQL layer in [async-database.ts](../../src/storage/async-database.ts) and [workflow-repository.ts](../../src/storage/workflow-repository.ts).
 
 ### P1-T05 — Create Codex and Mastra adapter boundaries
 
@@ -114,16 +114,16 @@
 
 **Status:** Done. Public, authentication, and studio routes are separated; account-aware landing navigation and protected studio/graph/skill pages are implemented.
 
-### P1-T10 — Add SQLite users, secure sessions, and workflow ownership
+### P1-T10 — Add PostgreSQL users, secure sessions, and workflow ownership
 
-- Store users, sessions, and workflow plans in a local SQLite database.
+- Store users, sessions, and workflow plans in a PostgreSQL database.
 - Hash passwords with a unique salt and scrypt; never persist plaintext passwords.
 - Use random, expiring, HTTP-only, same-site session cookies.
 - Store `user_id` on every workflow and enforce ownership when listing, saving, assigning, updating, or deleting it.
 - Prevent one authenticated user from reading, replacing, assigning, or deleting another user's workflow.
 - Import legacy JSON workflows into the first local account once so existing work is not silently lost.
 
-**Status:** Done. SQLite-backed authentication and workflow ownership are implemented with cross-user isolation tests. Account roles are stored as metadata; role-specific permissions remain a later product task.
+**Status:** Done. PostgreSQL-backed authentication and workflow ownership are implemented with cross-user isolation tests. Account roles are stored as metadata; role-specific permissions remain a later product task.
 
 ### P1-T11 — Standardize product navigation, icons, placeholders, and scrolling
 

@@ -23,19 +23,22 @@ function expectedTrace(request: CodexFocusedTaskRequest): CodexFocusedTaskTrace 
 
 export function buildFocusedTaskPrompt(request: CodexFocusedTaskRequest): string {
   const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
+  const installedSkillInvocations = request.skills.filter((skill) => skill.source === 'Installed Codex skill').map((skill) => `$${skill.id}`);
   return [
     'You are executing exactly one approved Workflow Studio node.',
     'Perform only the focused node instructions below. Do not request, reconstruct, or use the original workflow planning prompt.',
     'Operate only inside the supplied workspace and harness boundaries. Never broaden permissions or perform an action that requires an unavailable approval.',
     'Use the selected skill instructions when they apply to this node. Do not invoke or invent unselected skills.',
+    installedSkillInvocations.length ? `Invoke the selected installed Codex skills for this focused stage: ${installedSkillInvocations.join(' ')}.` : '',
     'Return only JSON matching the supplied output schema. Encode every output value as valid JSON text in outputs[].valueJson. Return each required output key exactly once and no extra output keys.',
     request.edgeConditions.length ? `Select exactly one outgoing condition and return its text unchanged in selectedCondition. Use __default__ only for the unconditional fallback route. Available conditions:\n${JSON.stringify(request.edgeConditions, null, 2)}` : 'Return an empty selectedCondition because this node has no conditional outgoing edges.',
     `Execution identity:\n${JSON.stringify(expectedTrace(request), null, 2)}`,
     `Node:\n${JSON.stringify({ name: request.nodeName, type: request.nodeType, instructions: request.prompt, requiredOutputKeys: request.outputKeys, outputTypes: request.outputSchemas ?? {}, requiredArtifactLabels: request.requiredArtifacts ?? [] }, null, 2)}`,
     `Resolved prior outputs:\n${JSON.stringify(request.input, null, 2)}`,
     `Selected skills:\n${JSON.stringify(request.skills, null, 2)}`,
+    request.approvedAdaptations?.length ? `Human-approved improvements from earlier runs. Apply these only to this node and within the current workflow constraints:\n${JSON.stringify(request.approvedAdaptations, null, 2)}` : '',
     `Workspace and harness:\n${JSON.stringify({ ...boundary, harness: request.harness }, null, 2)}`
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
 }
 
 function plainObject(value: unknown): value is Record<string, unknown> {

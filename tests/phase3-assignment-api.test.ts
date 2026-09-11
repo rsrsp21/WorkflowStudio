@@ -10,7 +10,7 @@ import { createWorkspaceStores } from '@/src/storage/workspace-stores';
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite'); resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database'); await resetDatabaseForTests();
   vi.unstubAllEnvs(); vi.resetModules();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -18,11 +18,11 @@ afterEach(async () => {
 async function authFor(plan: (typeof STARTER_WORKFLOWS)[number]) {
   const { createSession, createUser } = await import('@/src/auth/auth');
   const { WorkflowRepository } = await import('@/src/storage/workflow-repository');
-  const user = createUser({ name: 'Assignment Tester', email: 'assignments@example.com', password: 'password-123', role: 'builder' });
+  const user = await createUser({ name: 'Assignment Tester', email: 'assignments@example.com', password: 'password-123', role: 'builder' });
   if (!user) throw new Error('Could not create test user.');
-  new WorkflowRepository().upsert(user.id, plan);
-  const session = createSession(user.id);
-  return { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` };
+  await new WorkflowRepository().upsert(user.id, plan);
+  const session = await createSession(user.id);
+  return { user, headers: { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` } };
 }
 
 describe('Phase 3 project workflow assignment API', () => {
@@ -38,8 +38,9 @@ describe('Phase 3 project workflow assignment API', () => {
     const secondSkill = createSkill({ id: 'skill-second', name: 'Second skill', instructions: 'Perform second capability.', status: 'published', version: 3 });
     const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
     const originalDefinition = structuredClone(definition);
-    const stores = createWorkspaceStores(directory);
-    const headers = await authFor(plan);
+    const auth = await authFor(plan);
+    const headers = auth.headers;
+    const stores = createWorkspaceStores(directory, auth.user.id);
     await Promise.all([
       stores.projects.writeAll([projectOne, projectTwo]), stores.skills.writeAll([firstSkill, secondSkill]), stores.workflows.writeAll([definition])
     ]);
@@ -79,8 +80,9 @@ describe('Phase 3 project workflow assignment API', () => {
     const plan = { ...STARTER_WORKFLOWS[1], status: 'approved' as const };
     const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
     const draft = createSkill({ id: 'draft-skill', name: 'Draft', instructions: 'Not active.', status: 'draft' });
-    const stores = createWorkspaceStores(directory);
-    const headers = await authFor(plan);
+    const auth = await authFor(plan);
+    const headers = auth.headers;
+    const stores = createWorkspaceStores(directory, auth.user.id);
     await Promise.all([stores.projects.writeAll([project]), stores.workflows.writeAll([definition]), stores.skills.writeAll([draft])]);
     const route = await import('@/src/app/api/assignments/route');
     const response = await route.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers, body: JSON.stringify({ projectId: project.id, workflowId: plan.id, selectedSkillIds: [draft.id] }) }));

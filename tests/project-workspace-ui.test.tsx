@@ -50,7 +50,8 @@ describe('application screen layout', () => {
     expect(html).not.toContain('Create a reusable workflow');
     expect(html).toContain('Your workflows');
     expect(html).not.toContain('Harness defaults');
-    expect(html).toContain('Monitoring logs');
+    expect(html).toContain('Runs and monitoring');
+    expect(html).not.toContain('Monitoring logs');
   });
 
   it('does not ask for a project root during reusable workflow creation', () => {

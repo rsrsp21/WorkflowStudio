@@ -1,59 +1,50 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import type { WorkflowPlan } from '@/src/domain/models';
-import { getDatabase } from './sqlite';
+import { getDatabase } from './async-database';
 
 type WorkflowRow = { id: string; user_id: string; payload: string };
 
 export class WorkflowRepository {
-  readAll(userId: string): WorkflowPlan[] {
-    return getDatabase().prepare('SELECT payload FROM workflows WHERE user_id = ? ORDER BY updated_at ASC').all(userId).flatMap((row) => {
-      try { return [JSON.parse((row as { payload: string }).payload) as WorkflowPlan]; } catch { return []; }
+  async readAll(userId: string): Promise<WorkflowPlan[]> {
+    const rows = await (await getDatabase()).all<Pick<WorkflowRow, 'payload'>>('SELECT payload FROM workflows WHERE user_id = ? ORDER BY updated_at ASC', [userId]);
+    return rows.flatMap((row) => { try { return [JSON.parse(row.payload) as WorkflowPlan]; } catch { return []; } });
+  }
+
+  async ownerId(id: string): Promise<string | null> {
+    return (await (await getDatabase()).get<Pick<WorkflowRow, 'user_id'>>('SELECT user_id FROM workflows WHERE id = ?', [id]))?.user_id ?? null;
+  }
+
+  async upsert(userId: string, workflow: WorkflowPlan, expectedUpdatedAt?: string): Promise<boolean> {
+    return await (await getDatabase()).transaction(async (db) => {
+      const existing = await db.get<{ user_id: string; updated_at: string }>('SELECT user_id, updated_at FROM workflows WHERE id = ? FOR UPDATE', [workflow.id]);
+      if (existing?.user_id && existing.user_id !== userId) return false;
+      if (expectedUpdatedAt && (!existing || existing.updated_at !== expectedUpdatedAt)) throw new Error('Workflow changed after this editor loaded.');
+      if (existing) {
+        await db.run('UPDATE workflows SET payload = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?', [JSON.stringify(workflow), workflow.status, workflow.updatedAt, workflow.id, userId]);
+      } else {
+        await db.run('INSERT INTO workflows (id, user_id, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [workflow.id, userId, JSON.stringify(workflow), workflow.status, workflow.createdAt, workflow.updatedAt]);
+      }
+      return true;
     });
   }
 
-  ownerId(id: string): string | null {
-    return (getDatabase().prepare('SELECT user_id FROM workflows WHERE id = ?').get(id) as Pick<WorkflowRow, 'user_id'> | undefined)?.user_id ?? null;
-  }
-
-  upsert(userId: string, workflow: WorkflowPlan): boolean {
-    const owner = this.ownerId(workflow.id);
-    if (owner && owner !== userId) return false;
-    getDatabase().prepare(`INSERT INTO workflows (id, user_id, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at WHERE workflows.user_id = excluded.user_id`)
-      .run(workflow.id, userId, JSON.stringify(workflow), workflow.createdAt, workflow.updatedAt);
-    return true;
-  }
-
-  remove(userId: string, id: string): WorkflowPlan | null {
-    const row = getDatabase().prepare('SELECT payload FROM workflows WHERE id = ? AND user_id = ?').get(id, userId) as Pick<WorkflowRow, 'payload'> | undefined;
+  async remove(userId: string, id: string): Promise<WorkflowPlan | null> {
+    const db = await getDatabase();
+    const row = await db.get<Pick<WorkflowRow, 'payload'>>('SELECT payload FROM workflows WHERE id = ? AND user_id = ?', [id, userId]);
     if (!row) return null;
-    getDatabase().prepare('DELETE FROM workflows WHERE id = ? AND user_id = ?').run(id, userId);
+    await db.run('DELETE FROM workflows WHERE id = ? AND user_id = ?', [id, userId]);
     try { return JSON.parse(row.payload) as WorkflowPlan; } catch { return null; }
   }
 
-  removeSkillReference(userId: string, skillId: string): string[] {
-    const workflows = this.readAll(userId);
+  async removeSkillReference(userId: string, skillId: string): Promise<string[]> {
+    const workflows = await this.readAll(userId);
     const updatedIds: string[] = [];
     for (const workflow of workflows) {
       if (!workflow.nodes.some((node) => node.skillIds.includes(skillId))) continue;
       updatedIds.push(workflow.id);
-      this.upsert(userId, { ...workflow, nodes: workflow.nodes.map((node) => ({ ...node, skillIds: node.skillIds.filter((id) => id !== skillId) })), updatedAt: new Date().toISOString() });
+      await this.upsert(userId, { ...workflow, nodes: workflow.nodes.map((node) => ({ ...node, skillIds: node.skillIds.filter((id) => id !== skillId) })), updatedAt: new Date().toISOString() });
     }
     return updatedIds;
   }
 }
 
-export function importLegacyWorkflowsForFirstUser(userId: string) {
-  const db = getDatabase();
-  const userCount = (db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }).count;
-  const workflowCount = (db.prepare('SELECT COUNT(*) AS count FROM workflows').get() as { count: number }).count;
-  if (userCount !== 1 || workflowCount !== 0) return 0;
-  const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? path.join(process.cwd(), 'data');
-  try {
-    const parsed = JSON.parse(readFileSync(path.join(dataDirectory, 'workflows.json'), 'utf8')) as unknown;
-    if (!Array.isArray(parsed)) return 0;
-    const repository = new WorkflowRepository();
-    return parsed.filter((item): item is WorkflowPlan => Boolean(item && typeof item === 'object' && 'id' in item)).filter((workflow) => repository.upsert(userId, workflow)).length;
-  } catch { return 0; }
-}
+export async function importLegacyWorkflowsForFirstUser() { return 0; }

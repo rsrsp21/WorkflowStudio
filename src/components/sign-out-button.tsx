@@ -1,16 +1,14 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import type { ReactNode } from 'react';
 
-export default function SignOutButton({ className }: { className?: string }) {
-  const router = useRouter();
+export default function SignOutButton({ className, children }: { className?: string; children?: ReactNode }) {
   const [busy, setBusy] = useState(false);
   async function signOut() {
     setBusy(true);
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-    router.replace('/');
-    router.refresh();
+    window.location.replace('/');
   }
-  return <button className={className} type="button" onClick={() => void signOut()} disabled={busy}>{busy ? 'Signing out…' : 'Sign out'}</button>;
+  return <button className={className} type="button" onClick={() => void signOut()} disabled={busy}>{busy ? 'Signing out…' : children ?? 'Sign out'}</button>;
 }

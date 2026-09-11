@@ -1,6 +1,6 @@
+import { assertStudioProject, ensureStudioHome, studioRuntimeEnvironment } from '@/scripts/studio-home.cjs';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { validateWorkflowPlan, type WorkflowPlan } from '@/src/domain/models';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
@@ -10,7 +10,7 @@ import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary'
 
 export function buildFocusedTaskCliArgs(request: CodexFocusedTaskRequest, schemaFile: string, outputFile: string): string[] {
   const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
-  return ['exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', boundary.sandbox, '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', boundary.rootPath, buildFocusedTaskPrompt(request)];
+  return ['exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--model', request.modelSettings.model, '-c', `model_reasoning_effort=${request.modelSettings.reasoningEffort}`, '--sandbox', boundary.sandbox, '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', boundary.rootPath, buildFocusedTaskPrompt(request)];
 }
 import { resolveCodexInvocation } from './codex-runtime';
 
@@ -30,6 +30,7 @@ function findThreadId(output: string): string | undefined {
 }
 
 export function buildPlanningPrompt(request: PlanningRequest): string {
+  const isGraphRepair = Boolean(request.previousPlan && request.graphRepairFeedback?.length);
   const isRevision = Boolean(request.previousPlan && request.questionResponses?.length);
   return [
     'You are the Workflow Studio planning engine.',
@@ -38,7 +39,13 @@ export function buildPlanningPrompt(request: PlanningRequest): string {
     'Preserve the planning prompt and workspace path exactly. Set the plan status to draft.',
     'Use only exact availableSkills ids when attaching an installed or published skill to plan.nodes[].skillIds. Attach every skill whose declared capability is required by that node. For example, image or UI-screen generation must include an available image-generation skill; do not replace an available capability with a made-up skill id.',
     'If no available skill covers a node-specific capability, you may propose a concise new skill id for later review.',
-    isRevision ? 'This is a revision pass. Treat questionResponses as authoritative context, revise the previousPlan, and remove every resolved question. Return only genuinely unresolved or newly discovered questions. Do not repeat an answered question unchanged. Preserve all submitted questionResponses in plan.questionResponses.' : 'Ask precise open questions for any ambiguity that could materially change the graph, required skills, permissions, decisions, or outputs.',
+    'Before returning the graph, verify its data flow. Every node input must be produced by an earlier reachable node, carried by an explicit bounded loop-back path, or be a true project-assignment input that no node produces. Never require an output from a future or optional branch. Do not list optional context as a required input; either provide a default on every incoming path or describe it as optional in the node instructions. Entry-node inputs may be normalized and emitted by that same entry node.',
+    'Give every output key one clear producer. For revision cycles, prefer distinct initial and revised output keys followed by one merge or selection step that emits the canonical latest value. Never make a first-pass node require data that exists only after a loop. A bounded loop may intentionally update an existing state key only when the producer steps are sequential within that revision cycle.',
+    'Ensure every node is reachable, every non-terminal path continues, terminal nodes have no outgoing connections, cycles return only from bounded loop nodes, and both success and failure outcomes are reachable.',
+    'For every approval node, populate approvalOptions with clear user-facing outcomes. Each option has a unique id, label, custom keyword, and action (continue, revise, or stop). A continue or revise keyword must exactly match one outgoing edge condition. Do not assume approvals must use yes/no; preserve user-requested words such as continue, revise, regenerate, or ship. Route revision outcomes through a bounded loop node.',
+    'When the request describes product planning and UI delivery, make the graph explicitly reachable from requirements to design, technology-stack decision, frontend architecture, backend architecture, architecture diagrams, UI screens, implementation phases, and final review. Include configured approval outcomes for PROVIDE STACK, RECOMMEND STACK, COMPARE OPTIONS and DESKTOP, MOBILE, BOTH whenever those choices are requested; do not hide these decisions in node text.',
+    'Set harness.adaptationEnabled to false and harness.adaptationScope to run unless the user explicitly requests opt-in improvement capture. Adaptation may only propose a future version and may never rewrite an active workflow or skill.',
+    isGraphRepair ? `This is an automatic graph-contract repair pass. Correct every supplied issue in previousPlan while preserving the user intent, answered questions, stages, approvals, and expected outputs. Return a complete replacement plan, not a patch. Repair feedback:\n${request.graphRepairFeedback?.map((issue) => `- ${issue}`).join('\n')}` : isRevision ? 'This is a revision pass. Treat questionResponses as authoritative context, revise the previousPlan, and remove every resolved question. Return only genuinely unresolved or newly discovered questions. Do not repeat an answered question unchanged. Preserve all submitted questionResponses in plan.questionResponses.' : 'Ask precise open questions for any ambiguity that could materially change the graph, required skills, permissions, decisions, or outputs.',
     'Return an empty openQuestions array only when the workflow is sufficiently resolved for library creation.',
     `Planning request:\n${JSON.stringify(request, null, 2)}`
   ].filter(Boolean).join('\n\n');
@@ -70,9 +77,12 @@ export function parsePlanningMessage(raw: string, planningRequestId: string, pla
 }
 
 export class CodexCliAdapter implements CodexAdapter {
+  constructor(private readonly spawnProcess: typeof spawn = spawn) {}
+
   async createPlanningThread(request: PlanningRequest, onEvent?: (event: CodexCliEvent) => void): Promise<PlanningResult> {
     const planningRequestId = `planning_${crypto.randomUUID()}`;
-    const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'workflow-studio-'));
+    try { assertStudioProject(request.workspacePath); } catch (error) { return failure('INVALID_PLAN', error instanceof Error ? error.message : 'Project is outside Workflow Studio.', planningRequestId); }
+    const tempDirectory = await mkdtemp(path.join(ensureStudioHome().temporary, 'workflow-studio-'));
     const outputFile = path.join(tempDirectory, 'last-message.txt');
     const timeoutMs = Number(process.env.CODEX_TIMEOUT_MS ?? 120000);
     const prompt = buildPlanningPrompt(request);
@@ -88,10 +98,10 @@ export class CodexCliAdapter implements CodexAdapter {
         resolve(result);
       };
       const schemaFile = path.join(process.cwd(), 'src', 'adapters', 'planning-response.schema.json');
-      const cliArgs = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', request.workspacePath, prompt];
+      const cliArgs = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--model', request.executionSettings.planningModel, '-c', `model_reasoning_effort=${request.executionSettings.planningReasoningEffort}`, '--sandbox', 'read-only', '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', request.workspacePath, prompt];
       const { executable, args } = resolveCodexInvocation(cliArgs);
-      const codexHome = process.env.CODEX_HOME ?? path.join(process.cwd(), '.codex-runtime');
-      const child = spawn(executable, args, { cwd: request.workspacePath, shell: false, windowsHide: true, env: { ...process.env, CODEX_HOME: codexHome } });
+      const runtimeEnvironment = studioRuntimeEnvironment();
+      const child = this.spawnProcess(executable, args, { cwd: assertStudioProject(request.workspacePath), shell: false, windowsHide: true, env: runtimeEnvironment });
       const timer = setTimeout(() => { child.kill(); void finish(failure('TIMEOUT', 'Codex CLI planning request timed out.', planningRequestId, findThreadId(stdout))); }, timeoutMs);
       let eventBuffer = '';
       child.stdout.on('data', (chunk: Buffer) => {
@@ -129,14 +139,15 @@ export class CodexCliAdapter implements CodexAdapter {
   }
 
   async runFocusedTask(request: CodexFocusedTaskRequest) {
-    const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'workflow-studio-task-'));
+    assertStudioProject(request.workspacePath);
+    const tempDirectory = await mkdtemp(path.join(ensureStudioHome().temporary, 'workflow-studio-task-'));
     const outputFile = path.join(tempDirectory, 'last-message.txt');
     const timeoutMs = Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000);
     const schemaFile = path.join(process.cwd(), 'src', 'adapters', 'focused-task-response.schema.json');
     const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
     const cliArgs = buildFocusedTaskCliArgs(request, schemaFile, outputFile);
     const { executable, args } = resolveCodexInvocation(cliArgs);
-    const codexHome = process.env.CODEX_HOME ?? path.join(process.cwd(), '.codex-runtime');
+    const runtimeEnvironment = studioRuntimeEnvironment();
 
     return new Promise<CodexFocusedTaskResult>((resolve, reject) => {
       let stdout = '';
@@ -148,7 +159,7 @@ export class CodexCliAdapter implements CodexAdapter {
         await rm(tempDirectory, { recursive: true, force: true });
         if (error) reject(error);
       };
-      const child = spawn(executable, args, { cwd: boundary.rootPath, shell: false, windowsHide: true, env: { ...process.env, CODEX_HOME: codexHome } });
+      const child = spawn(executable, args, { cwd: assertStudioProject(boundary.rootPath), shell: false, windowsHide: true, env: runtimeEnvironment });
       const timer = setTimeout(() => { child.kill(); void finish(new Error('Codex focused task timed out.')); }, timeoutMs);
       child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
       child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });

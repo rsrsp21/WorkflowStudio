@@ -17,7 +17,7 @@ Let users create reusable workflows from one dashboard, control skills and the g
 - Unified dashboard with workflow creation independent of project selection.
 - Structured workflow creation fields for objective, stages, decisions, approvals, constraints, and outputs.
 - Read-only detection of empty folders, repositories, and general workspaces.
-- Controlled browser folder navigation and empty-folder creation, plus an optional context-isolated Electron picker.
+- Controlled browser folder navigation and empty-folder creation, with companion folder selection.
 - Project autofill using the local server root and workflow-form autofill using an editable planning example.
 - Project-root selection opened from `Use workflow`, after reusable workflow creation and graph editing.
 - Persistent bottom monitoring dock for planning and future runtime events.
@@ -40,7 +40,7 @@ Let users create reusable workflows from one dashboard, control skills and the g
 - Define `Project`, reusable `Workflow`, and `ProjectWorkflow` assignment models.
 - Add a project workspace screen with actions to select an existing folder or create/select an empty folder.
 - Detect whether the selected folder is empty, an existing repository, or another existing workspace without assuming a development project.
-- Add a controlled local folder browser for browser mode and a native folder picker for Electron mode when available.
+- Add a controlled local folder browser for browser mode and companion folder selection.
 - Add a reusable workflow library for software, documentation, research, compliance, content, operations, and other domains.
 - Allow one project to use multiple workflows and one workflow to be assigned to multiple projects.
 - Create project-specific workflow instances with input overrides, permissions, selected skills, and run history without mutating reusable workflow definitions.

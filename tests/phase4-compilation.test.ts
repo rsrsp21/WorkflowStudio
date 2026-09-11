@@ -16,8 +16,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs();
   vi.resetModules();
   await rm(directory, { recursive: true, force: true });
@@ -25,9 +25,9 @@ afterEach(async () => {
 
 async function account(email: string) {
   const { createSession, createUser } = await import('@/src/auth/auth');
-  const user = createUser({ name: email.split('@')[0], email, password: 'password-123', role: 'builder' });
+  const user = await createUser({ name: email.split('@')[0], email, password: 'password-123', role: 'builder' });
   if (!user) throw new Error('Could not create account.');
-  const session = createSession(user.id);
+  const session = await createSession(user.id);
   return { user, headers: { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` } };
 }
 
@@ -45,8 +45,8 @@ async function readyAssignment(userId: string, status: 'draft' | 'ready' = 'read
   const assignment = createProjectWorkflow({ id: `assignment-${status}`, project, workflow: definition, status, ...(status === 'ready' ? { approval: testAssignmentApproval(definition.version) } : {}), graphOverride: plan, inputOverrides: { project: project.rootPath }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: true } });
   const { WorkflowRepository } = await import('@/src/storage/workflow-repository');
   const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
-  new WorkflowRepository().upsert(userId, plan);
-  const stores = createWorkspaceStores(directory);
+  await new WorkflowRepository().upsert(userId, plan);
+  const stores = createWorkspaceStores(directory, userId);
   await Promise.all([stores.projects.writeAll([project]), stores.workflows.writeAll([definition]), stores.projectWorkflows.writeAll([assignment]), stores.skills.writeAll([])]);
   return { plan, assignment, stores };
 }
@@ -111,5 +111,18 @@ describe('Phase 4 approval-bound compilation', () => {
     const response = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify({ assignmentId: assignment.id }) }));
     expect(response.status).toBe(409);
     expect((await response.json()).errors.join(' ')).toContain('Project root is unavailable');
+  });
+
+  it('blocks compilation with structured capability gaps before runtime dispatch', async () => {
+    const owner = await account('capability-preflight@example.com');
+    const { plan, assignment, stores } = await readyAssignment(owner.user.id);
+    const capabilityPlan = { ...plan, nodes: plan.nodes.map((node, index) => index === 0 ? { ...node, skillIds: ['missing-local-skill'] } : node) };
+    await stores.projectWorkflows.upsert({ ...assignment, graphOverride: capabilityPlan });
+    const route = await import('@/src/app/api/runs/route');
+    const response = await route.POST(new Request('http://localhost/api/runs', { method: 'POST', headers: owner.headers, body: JSON.stringify({ assignmentId: assignment.id }) }));
+    const result = await response.json();
+    expect(response.status).toBe(409);
+    expect(result.capabilityIssues).toEqual([expect.objectContaining({ kind: 'skill', key: 'missing-local-skill' })]);
+    expect(result.errors.join(' ')).toContain('Missing skill: missing-local-skill');
   });
 });

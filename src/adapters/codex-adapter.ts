@@ -1,5 +1,6 @@
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
 import type { HarnessPolicy, NodeType, WorkflowValueType } from '@/src/domain/models';
+import type { ResolvedModelSettings } from '@/src/domain/model-settings';
 
 export type CodexPlanningRequest = PlanningRequest;
 
@@ -7,6 +8,8 @@ export type CodexPlanningRequest = PlanningRequest;
 export interface CodexFocusedTaskRequest {
   runId: string;
   taskId: string;
+  attempt?: number;
+  iteration?: number;
   sourcePlanId: string;
   workflowId: string;
   workflowVersion: number;
@@ -22,8 +25,10 @@ export interface CodexFocusedTaskRequest {
   outputSchemas?: Record<string, WorkflowValueType>;
   requiredArtifacts?: string[];
   edgeConditions: string[];
+  approvedAdaptations?: Array<{ id: string; scope: 'project' | 'user'; summary: string; sourceRunId: string }>;
   skills: CodexFocusedSkill[];
   harness: HarnessPolicy;
+  modelSettings: ResolvedModelSettings;
 }
 
 export interface CodexFocusedSkill {
@@ -34,6 +39,7 @@ export interface CodexFocusedSkill {
   requiredContext: string[];
   requiredPermissions: string[];
   validationCriteria: string[];
+  source?: string;
 }
 
 export interface CodexFocusedTaskTrace {
@@ -53,6 +59,8 @@ export interface CodexFocusedTaskResult {
   artifacts: CodexFocusedArtifact[];
   trace: CodexFocusedTaskTrace;
   providerThreadId?: string;
+  runtimeJobId?: string;
+  runtimeConnectionId?: string;
 }
 
 export interface CodexFocusedArtifact {

@@ -2,47 +2,70 @@
 
 # Workflow Studio
 
-Version: 1.3  
-Updated: 2026-08-31
+Version: 1.6
+Updated: 2026-09-04
 
 ---
 
 # 1. Overview
 
-Workflow Studio is a local-first product for designing, governing, executing, and auditing agent workflows. It lets users define a workflow through structured intent, stages, decisions, approvals, constraints, and outputs; select reusable skills; review the generated graph; and run it with live progress visibility.
+Workflow Studio is the visual governance and orchestration layer for Codex-powered work. Codex performs focused agent tasks; Workflow Studio defines the reusable process those tasks must follow, including stages, data contracts, skills, routes, policies, approval gates, completion rules, and retained run evidence.
 
-**Product positioning:** A governed workflow studio for Codex agents working on real projects. Unlike general trigger-and-action automation platforms, Workflow Studio centers project-aware agent work, reusable skills, explicit graph validation, harness controls, human approvals, and traceable execution.
+**Product positioning:** Turn Codex tasks into governed, reusable workflows. Workflow Studio is not a replacement for Codex, another conversational agent, or an agent directory. It is a control plane for teams that need important agent work to be repeatable, reviewable, policy-constrained, and understandable across projects.
 
-Mastra is the planned workflow runtime and orchestration layer. Codex provides the user's planning and focused execution environment through a project-pinned local runtime. Codex App Server is the primary rich-client planning integration, with a non-interactive Codex CLI fallback when App Server is unavailable. The user shall be able to use local Codex authentication, project access, approvals, and permissions without entering CLI commands during normal use.
+Workflow Studio uses Mastra as its durable sequential workflow engine. Codex provides the user's planning and focused execution environment through a project-pinned local runtime. Codex App Server is the primary rich-client integration, with a non-interactive Codex CLI fallback for local planning provider failures. The user shall be able to use local Codex authentication, project access, approvals, and permissions without entering CLI commands during normal use.
 
-The user's initial natural-language request shall normally be sent to Codex App Server as a planning request; a schema-equivalent Codex CLI fallback may be used for provider failure. Codex shall return a structured workflow plan for review. After the user approves the plan, Mastra shall compile, validate, and execute the graph. During execution, only focused node prompts shall be sent to Codex for Codex-designated steps; Mastra shall remain the owner of orchestration, state, retries, validation, and observability.
+The user's initial natural-language request shall normally be sent to Codex App Server as a planning request; a schema-equivalent Codex CLI fallback may be used for local provider failure. Codex shall return a structured workflow plan for review. After the user approves the definition and project assignment, Workflow Studio shall compile, validate, and execute the graph. During execution, only focused node prompts shall be sent to Codex-designated steps; Workflow Studio shall remain the owner of orchestration, state, retries, validation, and observability.
 
-The product turns an ambiguous workflow idea into a reviewable, executable, recoverable, and traceable workflow. Reliable agent behavior shall come from the complete execution system around the model: precise prompts, feedback loops, explicit graphs, controlled permissions, durable state, validation, and operational recovery.
+The product turns an ambiguous process into a reviewable, executable, recoverable, and traceable workflow definition. Reliable agent behavior shall come from the complete system around Codex: precise node prompts, explicit state flow, bounded feedback loops, controlled permissions, durable state, validation, approvals, and operational recovery.
 
-## 1.1 Implementation Baseline Through Phase 3
+## 1.1 Product Boundary and Differentiation
+
+| Experience | Primary job | Appropriate use |
+| --- | --- | --- |
+| OpenAI Agent Builder (legacy) | Visually assemble typed multi-step agent workflows, preview them, publish versions, and export or deploy them | Building agent behavior for an application through ChatKit or the Agents SDK |
+| ChatGPT Workspace Agents | Create repeatable agents through natural language and share them with a team | Giving users access to a shared specialist agent |
+| Codex | Interpret a goal and perform adaptive work in a project | One-off or individually directed work where the agent may choose its own path |
+| Workflow Studio | Approve an operating procedure, assign it to real projects, enforce project-specific controls, and retain execution evidence | Internal teams governing who may run which Codex process against which project and under which policy |
+
+The core product statement shall remain: **Codex executes the work. Workflow Studio governs which approved process runs against which project, under which controls, and with which evidence.**
+
+Workflow Studio shall not claim that visual nodes, typed data flow, preview/debugging, versioning, or basic guardrails are unique capabilities. The differentiating value shall be the operating lifecycle around Codex work: natural-language process capture, explicit open-question resolution, independent definition approval, reusable-to-project assignment, assignment-specific inputs and permissions, governed skill versions, role-aware human decisions, bounded execution, recovery, and durable evidence grouped by project and process. This product boundary shall remain defensible even if a competing visual builder is introduced, changed, or discontinued.
+
+When a user needs one agent to perform one task, the product shall acknowledge that direct Codex use may be the simpler choice. Workflow Studio shall be positioned for processes that must be followed consistently by a team or repeated across projects.
+
+## 1.2 Implementation Baseline Through Phase 6
 
 | Area | Current status | Implemented baseline |
 | --- | --- | --- |
 | Phase 1 foundation | Complete | Next.js and TypeScript application, typed workflow model, safe harness defaults, JSON persistence, adapter boundaries, responsive shell, themes, and verified development/production builds |
-| Phase 2 planning | Core complete; Electron packaging remains environment-blocked | Structured planning form, Codex App Server planning with CLI fallback, streaming lifecycle events, schema validation, ambiguity review, local persistence, graph-review handoff, retry/timeout handling, and execution lock |
+| Phase 2 planning | Complete | Structured planning form, Codex App Server planning with CLI fallback, streaming lifecycle events, schema validation, ambiguity review, local persistence, graph-review handoff, retry/timeout handling, and execution lock |
 | Phase 3 dashboard and workspace foundation | Complete | Unified dashboard, reusable workflow library, structured workflow creation, project assignment at use time, read-only folder inspection, and persistent monitoring dock |
 | Phase 3 workflow/skill UI | Complete | Generated skills, ordered version pins, lifecycle controls, compatibility/context metadata, isolated project assignments, and assignment history are implemented |
 | Phase 3 graph review | Complete | Visual and readable graph editing, node contracts, assignment graph overrides, full pre-approval validation, and persisted approval readiness are implemented |
-| Automated validation | Passing | 60 tests cover foundation, iterative planning, strict response schemas, acknowledged unresolved questions, installed-skill matching, workspaces, assignments, skill versions, graphs, validation, persistence recovery, safety boundaries, and approval behavior |
+| Phase 4 runtime foundation | Complete | Approved assignments compile into durable runs, execute focused Codex tasks, follow explicit branches and bounded loops, enforce project-root permissions, persist events and artifacts, and recover interrupted execution |
+| Phase 5 validation and harness | Complete | Independent lifecycle gates, open-question rules, reusable graph approval, assignment validation, editable contracts, stale-write protection, idempotent mutations, resource limits, and edge-case regression coverage |
+| Phase 6 live runs and product readiness | Complete | Live and historical runs, focused execution, custom revision/approval routes, paired local Codex action approvals, cancellation/recovery, export, backup/restore, diagnostics, immutable audit, and all six Harness v2 layers are implemented. |
+| Phase 7 Mastra runtime integration | Complete | Real `@mastra/core` orchestration, dynamic graph compilation, companion-backed Codex steps, PostgreSQL snapshots, human-gate suspension/resumption, lease fencing, compatibility migration, controlled rollback, and end-to-end qualification. |
+| Phase 8 scale, collaboration, and distribution | In progress | Tenant-scoped workspace records, server-managed roles, optional reviewer enforcement, shared rate limits, readiness, aggregate administrator metrics, and load smoke tooling are implemented. Asynchronous pooled PostgreSQL repositories, multi-instance coordination, organizations, parallel graph joins, signed companion distribution, managed integrations, and full production rollout qualification remain. |
+| Automated validation | Passing | 195 tests cover foundation, planning and repair, open questions, skill matching, tenant-scoped workspaces, graph validation, Mastra execution, complete runtime loops, verification, exact-choice approvals, paired action approvals, managed roles, lease fencing, persistence recovery, cancellation races, artifact review, approved adaptation reuse, rate limits, health, backup, redaction, and lifecycle safety. |
 
-The currently supported development path is a local Next.js application started with `npm run dev`. The optional Electron shell is scaffolded, but managed-device application control may block `electron.exe`; browser mode shall remain a supported local-first path.
+The supported development path is a local Next.js application started with `npm run dev`. The product uses browser mode and the separate Next.js companion.
 
 # 2. Problem Statement
 
-Users can describe the work they want an agent to perform, but converting that description into a reliable workflow requires knowledge of agents, tools, state, branches, loops, approvals, and validation. Existing agent interactions often hide execution details, making it difficult to understand what is running, why a step failed, or where a human decision is required.
+Codex is effective at interpreting a goal and performing adaptive work, and existing agent builders already provide visual graphs, typed connections, guardrails, previews, and versioned deployment. The remaining problem is operational rather than graphical: internal teams need a durable answer to which approved procedure may run against a specific project, which project-scoped inputs and permissions apply, who must approve a decision, how revision cycles terminate, and what evidence must be retained.
 
-Users need a visual application that:
+Without that process layer, repeated agent work can vary between users and runs, important controls remain implicit in prompts, and reviewers cannot easily verify that required steps were followed. Workflow Studio addresses this governance and orchestration gap while continuing to use Codex as the planning and execution engine.
+
+Users need an operational product that:
 
 1. Converts a plain-language workflow description into an explicit workflow graph.
 2. Lets users select, inspect, and compose reusable skills.
 3. Uses the user's Codex environment instead of forcing a separate model or API setup.
 4. Shows live execution state, Codex activity, approvals, artifacts, and failures.
 5. Prevents incomplete or unsafe workflows from running without review.
+6. Converts successful Codex task patterns into versioned processes that can be reused consistently across projects.
 
 # 3. Objectives
 
@@ -54,9 +77,12 @@ Users need a visual application that:
 - Enable users to establish an explicit local project boundary and create reusable project-workflow assignments.
 - Allow users to review and edit the generated graph before execution.
 - Integrate with the user's local Codex environment for focused workflow tasks.
-- Execute workflows through Mastra with typed state and bounded retries.
+- Execute workflows through the durable Workflow Studio runtime with typed state and bounded retries.
 - Show live workflow progress and engineering evidence in the UI.
 - Preserve run history, decisions, artifacts, errors, and validation findings.
+- Make the boundary between Codex execution and Workflow Studio governance understandable without requiring technical explanation.
+- Help teams decide honestly when direct Codex is sufficient and when a governed reusable workflow is justified.
+- Treat graph and harness engineering as enabling mechanics for the operating lifecycle, not as standalone product differentiation.
 
 # 3.1 Engineering Model
 
@@ -64,10 +90,10 @@ Users need a visual application that:
 | --- | --- | --- |
 | Prompt engineering | Each node receives a focused role, context, constraints, and output contract | Prompt preview, context inputs, and structured output |
 | Loop engineering | Reviewers and validators cause bounded revision cycles | Draft, review, revise, validate, and retry events |
-| Graph engineering | Mastra coordinates specialized nodes and permitted transitions | Visual graph, active path, branches, joins, and gates |
+| Graph engineering | Workflow Studio coordinates specialized nodes and permitted transitions | Visual graph, active path, branches, loops, and gates |
 | Harness engineering | The runtime controls permissions, schemas, approvals, retries, and completion rules | Harness panel, blocked actions, validation findings, and run trace |
 
-The system shall make these four pillars visible in the UI and in the final run report. Codex and skills are execution components; Mastra is the graph runtime; the harness is the set of controls around the complete workflow.
+The system shall make these four pillars visible in the UI and in the final run report. Codex and skills are execution components; Workflow Studio owns graph state and transitions; the harness is the set of controls around the complete workflow.
 
 # 4. Target Users
 
@@ -120,7 +146,7 @@ The system shall support empty folders, existing repositories, and existing non-
 
 The system shall inspect existing project folders in read-only mode and shall show the exact confirmed root and detected workspace type before project-specific assignment or execution.
 
-Browser mode shall provide a controlled server-side directory browser and empty-folder creation flow. Electron mode may additionally provide a context-isolated native folder picker.
+Browser mode shall provide a controlled server-side directory browser and empty-folder creation flow.
 
 The system shall provide an autofill action that selects and inspects the local application root as an editable development example without silently confirming access.
 
@@ -129,6 +155,12 @@ The system shall represent reusable workflow definitions separately from project
 The application shall use a dashboard without a persistent left navigation sidebar. The dashboard shall place workflow creation and the workflow library on `/`; each workflow graph shall open on `/workflows/{workflowId}/graph`; the skill registry shall open on `/skills`; skill creation shall open on `/skills/new`; and skill editing shall open on `/skills/{skillId}/edit`. Monitoring logs remain in the dashboard bottom dock.
 
 The dashboard shall provide a prominent `Create workflow` action. Created workflows shall appear as first-class library cards rather than as sidebar history.
+
+The public landing page shall lead with the Workflow Studio product promise: agent workflows that users can see, shape, and trust. The hero and primary call to action shall use product-led language rather than repeatedly naming the underlying planning or execution runtime.
+
+The landing page shall distinguish Workflow Studio from generic trigger-and-action automation by emphasizing judgment, evidence, project context, validation, approvals, and controlled execution. Detailed runtime and competitor positioning shall remain available for product demonstrations and technical documentation without dominating the public brand message.
+
+The landing page shall not imply that Workflow Studio replaces Codex, provides a proprietary foundation model, or uniquely invented graphs, typed data flow, harness controls, preview, or workflow versioning.
 
 ### Output
 
@@ -144,7 +176,7 @@ The system shall accept a natural-language workflow description and create a dra
 
 The system shall send the original planning prompt to a Codex App Server planning thread and request a structured `WorkflowPlan`, rather than treating free-form planning prose as an executable workflow definition.
 
-The `WorkflowPlan` shall describe nodes, dependencies, skills, node prompts, inputs, outputs, approval gates, retry and loop limits, and completion criteria.
+The `WorkflowPlan` shall describe nodes, dependencies, skills, node prompts, inputs, outputs, approval gates, retry and loop limits, and completion criteria. The model shall remain domain-neutral so a user can compose any workflow supported by the available node, skill, tool, permission, and output contracts; product planning is one editable example rather than a hard-coded workflow type.
 
 The system shall separate the user request into task intent, project context, constraints, tool permissions, and completion criteria.
 
@@ -152,7 +184,7 @@ The system shall generate focused prompts for each workflow node rather than pas
 
 The system shall show the prompt, context, constraints, and expected output schema assigned to each node.
 
-The UI shall display the generated plan and prompt/context previews before execution. Mastra shall compile only the user-approved plan. Execution-time Codex prompts shall contain the focused node prompt, relevant prior outputs, selected skills, and current harness state; the full original planning prompt shall not be sent to every node unless explicitly required.
+The UI shall display the generated plan and prompt/context previews before execution. The runtime shall compile only the user-approved plan and assignment. Execution-time Codex prompts shall contain the focused node prompt, relevant prior outputs, selected skills, and current harness state; the full original planning prompt shall not be sent to every node unless explicitly required.
 
 The system shall identify or propose:
 
@@ -250,7 +282,9 @@ The graph shall distinguish at minimum:
 - Human approval gates.
 - Terminal success and failure states.
 
-The system shall allow users to inspect and edit node instructions, selected skills, inputs, outputs, limits, and approval settings.
+The system shall allow users to inspect and edit node instructions, selected skills, inputs, outputs, limits, and approval settings. Skill-backed nodes shall be presented as focused specialist stages with visible skill versions and artifact ownership; this must not be described as a native Codex subagent unless the runtime actually delegates through a native subagent mechanism.
+
+Approval nodes shall support user-defined button labels and route keywords instead of requiring yes/no. Each outcome shall explicitly continue, revise through a bounded loop, or stop. Continue and revise keywords shall match an outgoing graph condition exactly, and the runtime shall persist the selected option, keyword, behavior, actor, feedback, and resulting route.
 
 The system shall validate the graph before allowing execution.
 
@@ -263,7 +297,7 @@ Validation shall detect missing inputs, incompatible outputs, unreachable nodes,
 The integration shall expose two distinct modes:
 
 1. **Planning-time Codex task:** the user's natural-language planning prompt is sent to Codex, which returns a structured `WorkflowPlan` for UI review.
-2. **Execution-time Codex task:** Mastra sends a focused prompt for an approved Codex-designated node and receives a structured node result.
+2. **Execution-time Codex task:** Workflow Studio sends a focused prompt for an approved Codex-designated node and receives a structured node result.
 
 The system shall allow a workflow to designate a step as a Codex task.
 
@@ -271,31 +305,43 @@ The Codex task shall support a focused prompt, selected skills, workspace contex
 
 The system shall prefer Codex App Server for local planning so the product can use the supported thread, turn, item, approval, and streaming protocol. The integration shall initialize the protocol once per connection and apply read-only planning access. Reusable workflow creation shall use an internal planning workspace; a confirmed project root shall become `cwd` only for project-specific planning or execution.
 
-The system shall fall back to non-interactive Codex CLI planning only when App Server returns a provider failure. Fallback shall preserve the same planning schema, active planning boundary, timeout, and traceability requirements.
+Direct local development may fall back to non-interactive Codex CLI planning only when App Server returns a provider failure. A deployed installation shall dispatch through the authenticated user-owned companion and shall not fall back to a Codex process or account owned by the web host.
 
-The application distribution shall include a compatible project-pinned `@openai/codex` runtime so normal Next.js use does not depend on a separately installed global CLI. Each local installation shall maintain its own `CODEX_HOME` and local authentication state.
+The application distribution shall include a compatible project-pinned `@openai/codex` runtime so the companion does not depend on a separately installed global CLI. Each local companion shall use that computer's Codex authentication state.
 
-The system shall not require the user to type CLI commands during normal workflow creation or execution.
+The deployed application shall pair a local runtime to exactly one authenticated Workflow Studio user. Workflow jobs, events, results, project roots, and connection credentials shall remain ownership-scoped and shall not be dispatchable through another user's runtime.
 
-The system shall show user-meaningful Codex task status, streamed messages, tool activity, file changes, approvals, and final structured output when available. Internal remote-control, MCP startup, shell-snapshot, and stdin transport noise shall not be shown as user-facing planning events.
+The deployed application shall not require or collect an OpenAI API key. A paired companion shall verify a user-managed ChatGPT Codex login and report only non-secret connection status and an optional account label. Codex access and refresh credentials shall remain on the user's computer.
+
+The companion shall initiate outbound authenticated HTTPS communication with the deployed control plane. Codex App Server shall remain local and communicate with the companion over `stdio`; it shall not be exposed directly to the public internet.
+
+Pairing codes shall be high entropy, expire within ten minutes, and be single use. Runtime bearer credentials shall be stored only as hashes by the server, be revocable, and authorize only the paired connection's jobs.
+
+The companion shall canonicalize requested project paths and reject any planning or execution task outside the folders explicitly allowed during pairing.
+
+The system shall not require the user to type CLI commands during normal workflow creation or execution. The browser-first release uses one copyable command for companion startup. Phase 8 shall add signed managed distribution without changing the runtime protocol or requiring a native installer.
+
+The system shall show user-meaningful Codex task status, streamed messages, tool activity, file changes, approvals, and final structured output when available. Internal remote-control, MCP startup, shell-snapshot, and stdin transport noise shall not be shown as user-facing planning events. Workflow-stage approvals and local Codex action approvals shall be separate: the former chooses the next graph route, while the latter authorizes one command, file change, network request, permission grant, or tool side effect inside the active task.
 
 The system shall prevent a Codex task from accessing a workspace or tool not allowed by the workflow configuration.
 
 ### Output
 
-The system shall return Codex results to the Mastra workflow as typed step output.
+The system shall return Codex results to the durable workflow state as typed step output.
 
 The system shall preserve the Codex thread or run identifier for traceability and continuation.
 
-The system shall preserve the planning thread identifier, workflow plan identifier, execution run identifier, and node task identifier for traceability. A Codex planning response shall not bypass user approval, Mastra compilation, or workflow validation.
+The system shall preserve the planning thread identifier, workflow plan identifier, execution run identifier, and node task identifier for traceability. A Codex planning response shall not bypass user approval, compilation, or workflow validation.
 
 ## 6.6 Loop Engineering and Workflow Execution
 
 ### Responsibilities
 
-The system shall execute approved workflows through Mastra.
+The system shall execute approved workflows through Workflow Studio's durable runtime.
 
-The runtime shall support sequential steps, parallel steps, conditional branches, bounded loops, retries, and shared typed state.
+The current runtime shall support deterministic sequential steps, conditional branches, bounded loops, retries, approvals, and shared typed state. Phase 7 shall migrate these semantics to real Mastra orchestration. Independent runs may execute concurrently. Phase 8 shall add explicit parallel branches and deterministic join semantics inside one run.
+
+Phase 7 shall install and invoke `@mastra/core` in production execution. It shall dynamically compile validated user-authored workflow definitions, execute companion-backed Codex steps, persist suspend/resume snapshots in PostgreSQL, correlate Mastra identifiers with Workflow Studio records, and fail closed when a graph feature cannot be represented safely. A class or interface named Mastra without an active Mastra runtime shall not satisfy this requirement.
 
 The system shall represent every revision cycle as an explicit loop with an observable entry condition, exit condition, iteration count, and maximum iteration limit.
 
@@ -339,6 +385,17 @@ The system shall reconnect to an active run and recover the latest known state a
 ### Responsibilities
 
 The harness shall define the operating rules around every workflow, including context loading, tool permissions, sandbox mode, schemas, retries, approvals, validation, persistence, and escalation behavior.
+
+The harness shall be implemented as six versioned layers with distinct contracts and responsibilities:
+
+1. **Identity and behavior:** durable workflow and agent identity, approved instructions, loadable skill versions, compiled context, context budgets, behavioral boundaries, and adaptation limits.
+2. **Runtime:** execution engine, tools, workspace scope, context loading, persisted state, checkpoints, transitions, retries, loops, timeouts, cancellation, recovery, and escalation.
+3. **Observability:** correlated traces, latency, usage and cost signals when available, retries, failures, artifacts, decisions, redaction, retention, inspection, and export.
+4. **Verification:** schemas, completion contracts, evidence and citation requirements, required artifacts, acceptance thresholds, remediation routes, and human decision gates.
+5. **Adaptation:** opt-in reuse of evaluated run outcomes, feedback and improvement candidates, provenance, promotion authority, immutable versions, privacy scopes, and rollback.
+6. **Governance and security:** cross-cutting authentication, authorization, least privilege, isolation, policies, approvals, data classification, secret handling, audit, retention, export, and adaptation authority.
+
+Every compiled run shall preserve the exact version of all six layer contracts that governed it. Governance and security shall constrain every other layer rather than being represented only as a workflow node.
 
 The system shall keep automated acceptance checks separate from human approval decisions.
 
@@ -397,7 +454,7 @@ The system shall not report success when required validation checks have failed.
 - The system shall persist workflow state at approval and pause boundaries.
 - A disconnected UI shall be able to reconnect to an active run without restarting it.
 - Every workflow shall have a configurable maximum retry or revision count.
-- A failed Codex or Mastra step shall produce a visible error state and recovery action.
+- A failed Codex or workflow-runtime step shall produce a visible error state and recovery action.
 - App Server provider failures shall use the CLI fallback by default; malformed or invalid plans shall not be treated as provider failures.
 - Planning form values shall remain available after timeout, provider failure, or malformed output.
 
@@ -407,6 +464,8 @@ The system shall not report success when required validation checks have failed.
 - The system shall preserve user-provided constraints when compiling a workflow.
 - The system shall surface ambiguity instead of fabricating missing context.
 - The system shall prevent downstream steps from consuming artifacts that failed required acceptance checks.
+- Public product copy and demos shall not present OpenAI-provided primitives such as prompts, context, loops, graphs, typed data flow, approvals, or guardrails as proprietary Workflow Studio inventions.
+- Competitive positioning shall distinguish the integrated project-assignment lifecycle from individual features and shall be revalidated against current vendor capabilities before external demos.
 
 ## Usability
 
@@ -445,8 +504,8 @@ The system shall not report success when required validation checks have failed.
 
 ## Compatibility
 
-- The local Next.js browser experience shall remain fully usable without Electron-specific APIs.
-- Electron-only capabilities shall be optional enhancements and shall fail closed when the preload bridge is unavailable.
+- The local Next.js browser experience shall provide the complete product UI.
+- Browser and companion capabilities shall fail closed when their authenticated runtime connection is unavailable.
 - Windows paths and POSIX paths shall be normalized and validated by the server runtime appropriate to the host operating system.
 
 ## Scalability
@@ -465,7 +524,7 @@ The system shall not report success when required validation checks have failed.
 6. Workflow Graph Editor.
 7. Loop and Revision Controller.
 8. Workflow Compiler and Validator.
-9. Mastra Workflow Runtime.
+9. Workflow Studio Runtime.
 10. Codex App Server and CLI Adapter.
 11. Harness Policy and Permission Manager.
 12. Live Event and Run Monitor.
@@ -478,7 +537,7 @@ The system shall not report success when required validation checks have failed.
 - Natural-language workflow creation.
 - Dashboard-first reusable workflow creation without a project prerequisite.
 - Read-only inspection and explicit confirmation for empty or existing local project folders.
-- Browser-mode folder navigation and optional Electron native folder selection.
+- Browser-based folder navigation and companion folder selection.
 - Reusable workflow definitions and project-specific assignments.
 - Prompt and context preview for each node.
 - A curated local skill registry.
@@ -503,6 +562,10 @@ The system shall not report success when required validation checks have failed.
 
 ## The current product release shall NOT include
 
+- A replacement for the Codex client or Codex execution engine.
+- A generic conversational assistant or directory of standalone agents.
+- A general-purpose competitor to OpenAI Agent Builder, Workspace Agents, or the Agents SDK.
+- Claims that direct Codex use requires Workflow Studio for simple or one-off tasks.
 - Multi-tenant hosted execution.
 - Arbitrary third-party integrations.
 - Unrestricted remote workspace access.
@@ -527,15 +590,17 @@ The product release shall be considered ready when:
 9. A workflow records the exact skill versions used during a run.
 10. The UI shows skill freshness and estimated context size before execution.
 11. A user can inspect and approve the generated graph before execution.
-12. A workflow can run at least one Mastra step and one Codex step.
+12. A workflow can run deterministic workflow-control stages and at least one focused Codex stage.
 13. The UI shows live node progress, graph path, loop iterations, and final run status.
 14. A failed validation gate produces a visible revision loop with a bounded retry limit.
 15. A human approval gate pauses execution and resumes only after a decision.
 16. The harness blocks an action when required context, permissions, schema, or approval is missing.
 17. The final run includes traceable prompts, context, artifacts, decisions, and validation findings.
-18. Codex planning cannot bypass user approval, Mastra compilation, or final validation.
+18. Codex planning cannot bypass user approval, compilation, or final validation.
 19. A disconnected and reconnected UI can recover the active run state.
 20. No required user workflow action requires opening a terminal.
+21. A first-time visitor can explain within one sentence that Workflow Studio makes agent workflows visible, controllable, reusable, and traceable across real projects.
+22. The landing page clearly distinguishes controlled agent workflows from generic trigger-and-action automation without depending on a vendor name to communicate the product's value.
 
 # 11. Future Enhancements
 
@@ -550,6 +615,8 @@ The product release shall be considered ready when:
 - Evaluation dashboards and regression testing.
 - Cost and token budgets per workflow.
 - Multi-user collaborative workflow editing.
+- Phase 7 real Mastra workflow orchestration with PostgreSQL-backed snapshots and a versioned compatibility migration from the custom runtime.
+- Phase 8 PostgreSQL-backed control-plane persistence with pooled asynchronous repositories and transactional coordination.
 
 # 12. Assumptions and Open Questions
 
@@ -557,21 +624,24 @@ The product release shall be considered ready when:
 
 - The product is local-first and initially optimized for technical users.
 - The application includes a project-pinned Codex runtime; users authenticate that local runtime before planning.
-- Mastra remains the workflow orchestration layer.
+- Mastra becomes the workflow execution engine in Phase 7; Workflow Studio remains the governance, ownership, policy, review, artifact, audit, and durable correlation layer.
 - Codex is used as a focused execution specialist inside the workflow.
-- The local Next.js server connects the browser UI with Codex and, in later phases, Mastra.
+- The Next.js control plane connects the browser UI with the Workflow Studio runtime and the user's local Codex companion.
 
-## Resolved Decisions Through Phase 3
+## Resolved Decisions Through Phase 6
 
-1. The supported development UI is the local Next.js browser application; Electron remains an optional shell.
+1. The supported development UI is the local Next.js browser application.
 2. The product supports multiple persisted local project records and saved workflow plans.
-3. Planning is the first supported Codex task. Focused execution remains Phase 4 work.
-4. Local records are stored as versioned JSON under the configured Workflow Studio data directory.
+3. Planning and focused execution are supported Codex task modes; Workflow Studio remains responsible for the approved graph, harness policy, state transitions, and run evidence.
+4. The implementation stores control-plane records and Mastra workflow state in PostgreSQL. The database architecture does not change the per-user local Codex companion boundary.
 5. The default Monitor view shows meaningful lifecycle events and filters internal provider protocol noise.
 6. Reusable workflow creation is project-independent; project roots are selected from `Use workflow` for assignment or execution.
 7. The primary application shell is a unified dashboard without a left sidebar.
+8. Workflow Studio is positioned as a complementary governance and orchestration layer for Codex, not as a replacement agent experience.
+9. Direct Codex is the recommended path for simple one-off tasks; Workflow Studio is for reusable processes with mandatory controls and organizational accountability.
+10. Graph editing, typed contracts, previews, harness controls, and versioning are supporting capabilities rather than unique product claims; project-assigned operating governance is the primary product boundary.
 
-## Open Questions
+## Phase 8 Product Decisions (not Phase 6 or Phase 7 release blockers)
 
 1. Which approval actions require a second user or role-based authorization?
 2. Should advanced provider diagnostics be available behind an optional developer view?
@@ -605,13 +675,13 @@ Project-specific assignment
 User approval
         |
         v
-Mastra graph compilation and execution
+Workflow Studio graph compilation and durable execution
         |
         v
-Focused Codex node prompts + deterministic Mastra checks
+Focused Codex node prompts + deterministic runtime checks
 ```
 
-The initial prompt is a planning input to Codex, not an instruction for Codex to own or directly execute the entire workflow. Mastra shall use the approved plan as the runtime source of truth.
+The initial prompt is a planning input to Codex, not an instruction for Codex to own or directly execute the entire workflow. Workflow Studio shall use the approved plan and project assignment as the runtime source of truth.
 
 The product shall make the following flow visible and traceable:
 
@@ -628,7 +698,7 @@ flowchart TD
     D3 --> D4[Choose Use workflow and select project root]
     D4 --> E[Harness engineering]
     E --> E1[Apply schemas, permissions, sandbox, approvals, and retry limits]
-    E1 --> F[Run with Mastra]
+    E1 --> F[Run with Workflow Studio]
     F --> F1[Invoke Codex for focused tasks]
     F1 --> G[Observe output and validation evidence]
     G --> H{Acceptance passed?}
@@ -655,7 +725,7 @@ flowchart TD
 | Describe and prepare | Prompt engineering | The original request, selected context, constraints, skills, and output contract |
 | Generate and review | Graph engineering | Nodes, edges, branches, loops, gates, and unresolved questions |
 | Configure and control | Harness engineering | Schemas, permissions, sandbox mode, approval rules, retry limits, and completion rules |
-| Execute and observe | Mastra plus Codex runtime | Active node, Codex task, tool activity, streamed output, and events |
+| Execute and observe | Workflow Studio plus Codex runtime | Active node, Codex task, tool activity, streamed output, and events |
 | Review and improve | Loop engineering | Validation findings, revision path, iteration count, and changed artifact |
 | Complete and hand off | Harness plus validation | Final approval, traceability report, artifacts, and remaining risks |
 
@@ -669,11 +739,11 @@ flowchart TD
 6. The user saves the reusable definition; the system materializes its proposed and derived skills as workflow-scoped drafts and displays them in the dashboard registry.
 7. The user opens `/skills` to inspect or delete generated skills, uses dedicated create/edit skill routes, and opens `/workflows/{workflowId}/graph` to drag nodes, edit prompts and settings, add or remove connections, and assign skills.
 8. When ready to apply the workflow, the user selects `Use workflow`, chooses or creates a project root, and creates a project-specific assignment without mutating the source definition.
-9. Mastra compiles and validates the approved graph.
-10. Mastra runs the workflow and sends only focused prompts to Codex-designated nodes.
+9. Workflow Studio compiles and validates the approved graph and assignment into an immutable run.
+10. Workflow Studio runs the graph and sends only focused prompts to Codex-designated nodes.
 11. The UI displays live node progress, Codex activity, tool calls, and generated artifacts.
 12. The workflow pauses at a human approval gate when required.
 13. The user reviews the evidence and approves, rejects, or requests changes.
-14. Mastra resumes, revises, or stops according to the decision.
+14. Workflow Studio resumes, revises, or stops according to the decision.
 15. The system runs final validation and marks the workflow complete or failed.
 16. The user reviews the final artifacts, trace, decisions, and validation report, and may delete obsolete saved workflow plans.

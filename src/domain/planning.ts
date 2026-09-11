@@ -1,10 +1,12 @@
 import { validateWorkflowPlan, type HarnessPolicy, type WorkflowPlan, type WorkflowQuestionResponse } from './models';
+import { CODEX_MODELS, REASONING_EFFORTS, supportsModelReasoning, type ReasoningEffort } from './model-settings';
 
 export interface PlanningSkillSummary {
   id: string;
   name: string;
   description: string;
   source: 'installed-codex' | 'workspace-registry';
+  skillPath?: string;
 }
 
 /** Settings that affect a future run, without authorizing that run to start. */
@@ -13,6 +15,9 @@ export interface PlanningExecutionSettings {
   sandboxMode: HarnessPolicy['sandboxMode'];
   maxRetries: number;
   maxConcurrentNodes: number;
+  /** Model used to generate and repair the workflow definition. */
+  planningModel: string;
+  planningReasoningEffort: ReasoningEffort;
 }
 
 /** The only input accepted by the planning boundary. */
@@ -26,6 +31,8 @@ export interface PlanningRequest {
   questionResponses?: WorkflowQuestionResponse[];
   previousPlan?: WorkflowPlan;
   previousPlanningThreadId?: string;
+  /** Server-generated contract feedback used only for an automatic graph repair pass. */
+  graphRepairFeedback?: string[];
   /** Added by the server. Browser-provided catalogs are ignored. */
   availableSkills?: PlanningSkillSummary[];
 }
@@ -66,7 +73,9 @@ export const DEFAULT_PLANNING_EXECUTION_SETTINGS: PlanningExecutionSettings = {
   approvalPolicy: 'destructive-actions',
   sandboxMode: 'read-only',
   maxRetries: 2,
-  maxConcurrentNodes: 1
+  maxConcurrentNodes: 1,
+  planningModel: 'gpt-5.6-sol',
+  planningReasoningEffort: 'medium'
 };
 
 export function validatePlanningRequest(request: unknown): Record<string, string[]> {
@@ -93,6 +102,8 @@ export function validatePlanningRequest(request: unknown): Record<string, string
     if (settings.maxConcurrentNodes === undefined || settings.maxConcurrentNodes < 1) {
       errors['executionSettings.maxConcurrentNodes'] = ['Concurrency must be at least 1.'];
     }
+    if (!CODEX_MODELS.includes(settings.planningModel as typeof CODEX_MODELS[number])) errors['executionSettings.planningModel'] = ['Select a supported model for workflow creation.'];
+    if (!REASONING_EFFORTS.includes(settings.planningReasoningEffort as ReasoningEffort) || (settings.planningModel && !supportsModelReasoning(settings.planningModel, settings.planningReasoningEffort as ReasoningEffort))) errors['executionSettings.planningReasoningEffort'] = ['Select a reasoning effort supported by the workflow-creation model.'];
   }
   if (value.questionResponses !== undefined && (!Array.isArray(value.questionResponses) || value.questionResponses.some((response) => !response?.question?.trim() || !response.answer?.trim()))) {
     errors.questionResponses = ['Every submitted planning question requires a non-empty question and answer.'];

@@ -2,7 +2,7 @@
 
 **Schedule:** Days 3–4
 
-**Status:** Core planning flow complete. Optional Electron packaging remains environment-blocked and is tracked separately in P2-T04.
+**Status:** Core browser-first planning flow complete.
 
 Detailed task breakdown and status: [plan/phases/phase2-tasks.md](./phases/phase2-tasks.md)
 

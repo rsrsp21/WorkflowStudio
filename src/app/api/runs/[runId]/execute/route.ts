@@ -1,4 +1,4 @@
-import path from 'node:path';
+import { studioPaths } from '@/scripts/studio-home.cjs';
 import { realpath, stat } from 'node:fs/promises';
 import { NextResponse } from 'next/server';
 import { createCodexPlanningAdapter } from '@/src/adapters/codex-app-server-adapter';
@@ -12,10 +12,12 @@ import { WorkflowRepository } from '@/src/storage/workflow-repository';
 import { RunRepository } from '@/src/storage/run-repository';
 import { createWorkspaceStores } from '@/src/storage/workspace-stores';
 import { requestFingerprint } from '@/src/server/request-fingerprint';
+import { shouldUsePairedRuntime } from '@/src/adapters/paired-runtime-adapter';
+import { consumeRateLimit, rateLimitHeaders, rateLimitKey } from '@/src/server/rate-limit';
+import { acquireRunExecutionLock, releaseRunExecutionLock, renewRunExecutionLock } from '@/src/storage/run-execution-lock';
 
 export const dynamic = 'force-dynamic';
-const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? path.join(process.cwd(), 'data');
-const stores = createWorkspaceStores(dataDirectory);
+const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? studioPaths().data;
 const runs = new RunRepository();
 const workflows = new WorkflowRepository();
 export const MAX_NODE_EXECUTION_MS = 15 * 60 * 1000;
@@ -32,10 +34,13 @@ async function requestBody(request: Request) {
 }
 
 export async function POST(request: Request, context: { params: Promise<{ runId: string }> }) {
-  const user = getRequestUser(request);
+  const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const limit = await consumeRateLimit(rateLimitKey(request, 'run-execute', user.id), 120, 15 * 60);
+  if (!limit.allowed) return NextResponse.json({ errors: ['Too many execution requests. Try again later.'] }, { status: 429, headers: rateLimitHeaders(limit) });
+  const stores = createWorkspaceStores(dataDirectory, user.id);
   const { runId } = await context.params;
-  const run = runs.read(user.id, runId);
+  const run = await runs.read(user.id, runId);
   if (!run) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
   const body = await requestBody(request);
   if (!body) return NextResponse.json({ errors: ['Execution request body must be a JSON object.'] }, { status: 400 });
@@ -47,7 +52,7 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
   try {
     const [assignments, projects, definitions, skills] = await Promise.all([stores.projectWorkflows.readAll(), stores.projects.readAll(), stores.workflows.readAll(), stores.skills.readAll()]);
     const assignment = assignments.find((candidate) => candidate.id === run.assignmentId);
-    const definition = workflows.readAll(user.id).find((candidate) => candidate.id === run.workflowId);
+    const definition = (await workflows.readAll(user.id)).find((candidate) => candidate.id === run.workflowId);
     if (!definition || !assignment) return NextResponse.json({ errors: ['The approved workflow definition or project assignment is no longer available.'] }, { status: 409 });
     const assignmentErrors = validateProjectWorkflow(assignment, { projects, workflows: definitions, skills });
     if (assignmentErrors.length) return NextResponse.json({ errors: assignmentErrors }, { status: 409 });
@@ -56,19 +61,26 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
     const compiledScope = requestFingerprint({ inputs: run.compiledWorkflow.assignmentInputs, sandboxMode: run.compiledWorkflow.harness.sandboxMode, allowedTools: run.compiledWorkflow.harness.allowedTools, destructiveApproval: run.compiledWorkflow.harness.requireApprovalForDestructiveActions });
     const currentScope = requestFingerprint({ inputs: assignment.inputOverrides, sandboxMode: assignment.permissions.sandboxMode, allowedTools: assignment.permissions.allowedTools, destructiveApproval: assignment.permissions.requireApprovalForDestructiveActions });
     if (compiledScope !== currentScope || !isWithinWorkspaceRoot(run.rootPath, assignment.rootPath) || !isWithinWorkspaceRoot(assignment.rootPath, run.rootPath)) return NextResponse.json({ errors: ['Assignment inputs or permissions changed after this run was compiled. Compile a new run before continuing.'] }, { status: 409 });
-    const rootInfo = await stat(assignment.rootPath);
-    if (!rootInfo.isDirectory()) return NextResponse.json({ errors: ['The approved project root is no longer a directory.'] }, { status: 409 });
-    const [resolvedRoot, resolvedAllowedRoot] = await Promise.all([realpath(assignment.rootPath), realpath(assignment.permissions.allowedWorkspacePaths[0])]);
-    if (!isWithinWorkspaceRoot(resolvedRoot, resolvedAllowedRoot) || !isWithinWorkspaceRoot(resolvedAllowedRoot, resolvedRoot)) return NextResponse.json({ errors: ['Workspace permissions drifted outside the approved project root. Approve the assignment again.'] }, { status: 409 });
+    if (!shouldUsePairedRuntime()) {
+      const rootInfo = await stat(assignment.rootPath);
+      if (!rootInfo.isDirectory()) return NextResponse.json({ errors: ['The approved project root is no longer a directory.'] }, { status: 409 });
+      const [resolvedRoot, resolvedAllowedRoot] = await Promise.all([realpath(assignment.rootPath), realpath(assignment.permissions.allowedWorkspacePaths[0])]);
+      if (!isWithinWorkspaceRoot(resolvedRoot, resolvedAllowedRoot) || !isWithinWorkspaceRoot(resolvedAllowedRoot, resolvedRoot)) return NextResponse.json({ errors: ['Workspace permissions drifted outside the approved project root. Approve the assignment again.'] }, { status: 409 });
+    }
     const lifecycle = evaluateLifecycleTransition({ action: 'execute', workflow: definition, graph: assignment.graphOverride ?? definition, assignment, skills });
     if (!lifecycle.allowed) return NextResponse.json({ errors: lifecycle.errors }, { status: 409 });
+    const executionLock = await acquireRunExecutionLock(user.id, runId);
+    if (!executionLock) return NextResponse.json({ errors: ['This workflow run is already advancing on another server instance.'] }, { status: 409 });
+    const lockRenewal = setInterval(() => { void renewRunExecutionLock(user.id, runId, executionLock).catch(() => undefined); }, 60_000);
+    lockRenewal.unref?.();
+    try {
     if (idempotencyKey) {
-      const latest = runs.read(user.id, runId);
+      const latest = await runs.read(user.id, runId);
       if (!latest) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
       if ((latest.processedActionKeys ?? []).includes(idempotencyKey)) return NextResponse.json({ run: latest, idempotentReplay: true });
-      runs.upsert(user.id, { ...latest, processedActionKeys: [...(latest.processedActionKeys ?? []), idempotencyKey], updatedAt: new Date().toISOString() });
+      await runs.upsert(user.id, { ...latest, processedActionKeys: [...(latest.processedActionKeys ?? []), idempotencyKey], updatedAt: new Date().toISOString() });
     }
-    const codexExecutor = new CodexNodeExecutor(createCodexPlanningAdapter(), skills);
+    const codexExecutor = new CodexNodeExecutor(createCodexPlanningAdapter({ userId: user.id }), skills);
     const executor = {
       execute: async (task: Parameters<typeof codexExecutor.execute>[0]) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -82,12 +94,31 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
         }
       }
     };
+    const executionRun = await runs.read(user.id, runId);
+    if (!executionRun) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
+    if (executionRun.mastra) {
+      const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
+      const adapter = new LocalMastraAdapter({ executor, store: runs });
+      try {
+        await adapter.start(executionRun.mastra.workflowId, runId, { userId: user.id, run: executionRun });
+      } finally {
+        await adapter.close();
+      }
+      const updated = await runs.read(user.id, runId);
+      if (!updated) throw new Error('Mastra execution completed without a durable run state.');
+      const nodeRun = [...updated.nodeRuns].reverse().find((candidate) => candidate.status !== 'pending' && candidate.status !== 'skipped');
+      return NextResponse.json({ run: updated, transition: { kind: updated.status === 'paused' ? 'waiting-approval' : updated.status === 'completed' ? 'run-completed' : updated.status === 'failed' ? 'run-failed' : 'completed', nodeRun }, engine: 'mastra' });
+    }
     const transition = await new SequentialRuntime(runs).executeNext(user.id, runId, executor);
-    return NextResponse.json({ run: transition.run, transition: { kind: transition.kind, nodeRun: transition.nodeRun } });
+    return NextResponse.json({ run: transition.run, transition: { kind: transition.kind, nodeRun: transition.nodeRun }, engine: 'legacy' });
+    } finally {
+      clearInterval(lockRenewal);
+      await releaseRunExecutionLock(user.id, runId, executionLock);
+    }
   } catch (error) {
     if (idempotencyKey) {
-      const latest = runs.read(user.id, runId);
-      if (latest?.processedActionKeys?.includes(idempotencyKey)) runs.upsert(user.id, { ...latest, processedActionKeys: latest.processedActionKeys.filter((key) => key !== idempotencyKey), updatedAt: new Date().toISOString() });
+      const latest = await runs.read(user.id, runId);
+      if (latest?.processedActionKeys?.includes(idempotencyKey)) await runs.upsert(user.id, { ...latest, processedActionKeys: latest.processedActionKeys.filter((key) => key !== idempotencyKey), updatedAt: new Date().toISOString() });
     }
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Run could not advance.' }, { status: 409 });
   }

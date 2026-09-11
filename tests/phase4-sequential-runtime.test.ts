@@ -17,8 +17,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs();
   vi.resetModules();
   await rm(directory, { recursive: true, force: true });
@@ -46,9 +46,9 @@ function linearPlan(rootPath: string): WorkflowPlan {
 
 async function persistedRuntime() {
   const { createSession, createUser } = await import('@/src/auth/auth');
-  const user = createUser({ name: 'Runtime owner', email: 'runtime@example.com', password: 'password-123', role: 'builder' });
+  const user = await createUser({ name: 'Runtime owner', email: 'runtime@example.com', password: 'password-123', role: 'builder' });
   if (!user) throw new Error('Could not create runtime owner.');
-  createSession(user.id);
+  await createSession(user.id);
   const plan = linearPlan(path.join(directory, 'project'));
   const project = createProject({ id: 'runtime-project', name: 'Runtime project', rootPath: plan.workspacePath, workspaceKind: 'empty' });
   const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Testing', status: 'published' });
@@ -57,7 +57,7 @@ async function persistedRuntime() {
   if (!compiled.run) throw new Error(compiled.errors.join(' '));
   const { RunRepository } = await import('@/src/storage/run-repository');
   const repository = new RunRepository();
-  repository.upsert(user.id, compiled.run);
+  await repository.upsert(user.id, compiled.run);
   return { user, run: compiled.run, repository, runtime: new SequentialRuntime(repository) };
 }
 
@@ -68,7 +68,7 @@ describe('Phase 4 sequential runtime', () => {
 
     const inspect = await runtime.executeNext(user.id, run.id, { execute: async (task) => { seenInputs.push(task.input); return { output: { inventory: ['requirements.md'] } }; } });
     expect(inspect.kind).toBe('branched');
-    expect(repository.read(user.id, run.id)?.nodeRuns.find((node) => node.nodeId === 'inspect')).toMatchObject({ status: 'completed', attempt: 1, output: { inventory: ['requirements.md'] } });
+    expect((await repository.read(user.id, run.id))?.nodeRuns.find((node) => node.nodeId === 'inspect')).toMatchObject({ status: 'completed', attempt: 1, output: { inventory: ['requirements.md'] } });
 
     const report = await runtime.executeNext(user.id, run.id, { execute: async (task) => { seenInputs.push(task.input); return { output: { report: 'Requirements are traceable.' } }; } });
     expect(report.kind).toBe('completed');
@@ -78,7 +78,7 @@ describe('Phase 4 sequential runtime', () => {
     expect(success.kind).toBe('run-completed');
     expect(success.run.status).toBe('completed');
     expect(success.run.nodeRuns.find((node) => node.nodeId === 'failure')?.status).toBe('skipped');
-    expect(repository.read(user.id, run.id)?.status).toBe('completed');
+    expect((await repository.read(user.id, run.id))?.status).toBe('completed');
   });
 
   it('retries within the node limit and durably fails when attempts are exhausted', async () => {
@@ -88,7 +88,7 @@ describe('Phase 4 sequential runtime', () => {
     const second = await retrying.runtime.executeNext(retrying.user.id, retrying.run.id, { execute: async () => { throw new Error('Provider unavailable.'); } });
     expect(second).toMatchObject({ kind: 'run-failed', run: { status: 'failed' }, nodeRun: { status: 'failed', attempt: 2, error: 'Provider unavailable.' } });
     expect(second.run.nodeRuns.filter((node) => node.nodeId !== 'inspect').every((node) => node.status === 'skipped')).toBe(true);
-    expect(retrying.repository.read(retrying.user.id, retrying.run.id)?.status).toBe('failed');
+    expect((await retrying.repository.read(retrying.user.id, retrying.run.id))?.status).toBe('failed');
   });
 
   it('does not start a second node while another node is active', async () => {

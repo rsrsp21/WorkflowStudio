@@ -1,12 +1,15 @@
-import { appendRunEvent, type CompiledWorkflowNode, type EdgeRun, type NodeRun, type RunArtifact, type RuntimeFailureKind, type WorkflowRun } from './runtime';
+import { appendRunEvent, type CompiledWorkflowNode, type EdgeRun, type NodeRun, type RunArtifact, type RuntimeApprovalDecision, type RuntimeApprovalRecord, type RuntimeFailureKind, type WorkflowRun } from './runtime';
 import { assertRuntimeWorkspaceBoundary, isWithinWorkspaceRoot, resolveArtifactPath } from './workspace-boundary';
 
 export interface FocusedNodeTask {
   runId: string;
   taskId: string;
+  attempt?: number;
+  iteration?: number;
   node: CompiledWorkflowNode;
   input: Record<string, unknown>;
   edgeConditions: string[];
+  approvedAdaptations?: Array<{ id: string; scope: 'project' | 'user'; summary: string; sourceRunId: string }>;
   harness: WorkflowRun['compiledWorkflow']['harness'];
   context: {
     userId: string;
@@ -25,6 +28,8 @@ export interface NodeExecutionResult {
   summary?: string;
   artifacts?: Array<Pick<RunArtifact, 'path' | 'description' | 'rootPath' | 'sandboxMode' | 'writeAllowed'>>;
   providerThreadId?: string;
+  runtimeJobId?: string;
+  runtimeConnectionId?: string;
 }
 
 export interface NodeTaskExecutor {
@@ -35,12 +40,12 @@ export interface RuntimeTransition {
   run: WorkflowRun;
   nodeRun?: NodeRun;
   task?: FocusedNodeTask;
-  kind: 'started' | 'waiting-approval' | 'retried' | 'completed' | 'branched' | 'looped' | 'run-completed' | 'run-failed';
+  kind: 'started' | 'waiting-approval' | 'retried' | 'completed' | 'branched' | 'looped' | 'run-completed' | 'run-failed' | 'run-cancelled';
 }
 
 export interface RunStateStore {
-  read(userId: string, id: string): WorkflowRun | null;
-  upsert(userId: string, run: WorkflowRun): WorkflowRun;
+  read(userId: string, id: string): Promise<WorkflowRun | null>;
+  upsert(userId: string, run: WorkflowRun): Promise<WorkflowRun>;
 }
 
 const finishedNodeStatuses = new Set<NodeRun['status']>(['completed', 'failed', 'skipped']);
@@ -64,8 +69,34 @@ function copyRun(run: WorkflowRun): WorkflowRun {
   const copy = structuredClone(run);
   copy.edgeRuns ??= copy.compiledWorkflow.edges.map((edge, edgeIndex) => ({ edgeIndex, from: edge.from, to: edge.to, condition: edge.condition?.trim() ?? '', status: 'pending', traversalCount: 0 }));
   copy.loopIterations ??= {};
-  copy.nodeRuns = copy.nodeRuns.map((node) => ({ ...node, iteration: node.iteration ?? 0 }));
+  copy.nodeRuns = copy.nodeRuns.map((node) => ({ ...node, iteration: node.iteration ?? 0, approvalGranted: node.approvalGranted ?? false }));
+  copy.approvalRecords ??= [];
+  copy.verificationResults ??= [];
+  copy.adaptationCandidates ??= [];
   return copy;
+}
+
+function captureAdaptationCandidate(run: WorkflowRun, nodeId: string, sourceEventId: string, summary: string, timestamp: string) {
+  if (!run.compiledWorkflow.harnessV2.adaptation.enabled || run.adaptationCandidates.length >= 1_000) return;
+  run.adaptationCandidates.push({ id: `${run.id}:adaptation:${run.adaptationCandidates.length + 1}`, nodeId, sourceEventId, scope: run.compiledWorkflow.harnessV2.adaptation.allowedScopes[0] ?? 'run', summary: summary.slice(0, 2_000), status: 'proposed', createdAt: timestamp });
+}
+
+function recordVerification(run: WorkflowRun, node: CompiledWorkflowNode, state: NodeRun, status: 'passed' | 'failed', timestamp: string, message: string, failureKind?: RuntimeFailureKind) {
+  run.verificationResults.push({
+    id: `${run.id}:verification:${run.verificationResults.length + 1}`,
+    nodeId: node.id,
+    taskId: state.taskId,
+    status,
+    checks: [
+      `Declared outputs: ${node.outputKeys.join(', ') || 'none'}`,
+      `Required artifacts: ${(node.requiredArtifacts ?? []).join(', ') || 'none'}`,
+      node.requiresApproval || node.type === 'approval' ? 'Human decision gate enforced' : 'Automated contract verification'
+    ],
+    evidenceArtifactIds: [...state.artifactIds],
+    verifiedAt: timestamp,
+    ...(failureKind ? { failureKind } : {}),
+    message
+  });
 }
 
 function at(run: WorkflowRun, timestamp: string) {
@@ -126,11 +157,15 @@ export function resolveNodeInput(run: WorkflowRun, nodeId: string): Record<strin
   const node = nodeDefinition(run, nodeId);
   const ancestors = activeAncestorIds(run, nodeId);
   const available = new Map<string, unknown>(Object.entries(run.compiledWorkflow.assignmentInputs ?? {}));
-  for (const compiledNode of run.compiledWorkflow.nodes) {
-    if (!ancestors.has(compiledNode.id)) continue;
-    const output = nodeState(run, compiledNode.id).output;
-    if (!output) continue;
-    for (const [key, value] of Object.entries(output)) available.set(key, value);
+  const producers = run.compiledWorkflow.nodes.flatMap((compiledNode, order) => {
+    if (!ancestors.has(compiledNode.id)) return [];
+    const state = nodeState(run, compiledNode.id);
+    return state.output ? [{ state, order }] : [];
+  }).sort((left, right) => left.state.iteration - right.state.iteration
+    || (left.state.completedAt ?? '').localeCompare(right.state.completedAt ?? '')
+    || left.order - right.order);
+  for (const producer of producers) {
+    for (const [key, value] of Object.entries(producer.state.output ?? {})) available.set(key, value);
   }
   const input: Record<string, unknown> = {};
   for (const key of node.inputKeys) if (available.has(key)) input[key] = available.get(key);
@@ -173,9 +208,12 @@ function focusedTask(run: WorkflowRun, node: CompiledWorkflowNode, state: NodeRu
   return {
     runId: run.id,
     taskId: state.taskId,
+    attempt: state.attempt,
+    iteration: state.iteration,
     node: structuredClone(node),
     input: structuredClone(state.input ?? {}),
     edgeConditions: conditions,
+    approvedAdaptations: (run.compiledWorkflow.approvedAdaptations ?? []).filter((item) => item.nodeId === node.id).map(({ id, scope, summary, sourceRunId }) => ({ id, scope, summary, sourceRunId })),
     harness: structuredClone(run.compiledWorkflow.harness),
     context: {
       userId: run.userId,
@@ -202,6 +240,7 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
   }
 
   const state = nodeState(run, node.id);
+  const approvalGranted = state.approvalGranted === true;
   state.attempt += 1;
   state.input = resolveNodeInput(run, node.id);
   state.startedAt = timestamp;
@@ -211,17 +250,22 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
   state.summary = undefined;
   state.artifactIds = [];
   state.providerThreadId = undefined;
+  state.runtimeJobId = undefined;
+  state.runtimeConnectionId = undefined;
   state.error = undefined;
   state.failureKind = undefined;
-  if (node.requiresApproval || node.type === 'approval') {
+  state.approvalGranted = false;
+  if ((node.requiresApproval || node.type === 'approval') && !approvalGranted) {
     state.status = 'waiting-approval';
     run.status = 'paused';
-    appendRunEvent(run, { type: 'node.waiting-approval', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} is waiting for human approval.`, data: { attempt: state.attempt, iteration: state.iteration } });
+    const approval: RuntimeApprovalRecord = { id: `${run.id}:approval:${run.approvalRecords.length + 1}`, nodeId: node.id, taskId: state.taskId, attempt: state.attempt, iteration: state.iteration, requestedAt: timestamp };
+    run.approvalRecords.push(approval);
+    appendRunEvent(run, { type: 'node.waiting-approval', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} is waiting for human approval.`, data: { attempt: state.attempt, iteration: state.iteration, approvalId: approval.id } });
     return { run: at(run, timestamp), nodeRun: structuredClone(state), task: focusedTask(run, node, state), kind: 'waiting-approval' };
   }
   state.status = 'running';
   run.status = 'running';
-  appendRunEvent(run, { type: 'node.started', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} started.`, data: { attempt: state.attempt, iteration: state.iteration } });
+  appendRunEvent(run, { type: 'node.started', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} started with ${node.modelSettings.model} (${node.modelSettings.reasoningEffort}).`, data: { attempt: state.attempt, iteration: state.iteration, model: node.modelSettings.model, reasoningEffort: node.modelSettings.reasoningEffort, modelSource: node.modelSettings.modelSource, reasoningSource: node.modelSettings.reasoningSource } });
   return { run: at(run, timestamp), nodeRun: structuredClone(state), task: focusedTask(run, node, state), kind: 'started' };
 }
 
@@ -313,6 +357,16 @@ function resetLoop(run: WorkflowRun, triggeringEdge: EdgeRun, timestamp: string)
   run.loopIterations[loopNode.id] = currentCount + 1;
 
   const cycleIds = new Set(path);
+  const reopenedIds = new Set(cycleIds);
+  const queue = [...cycleIds];
+  while (queue.length) {
+    const from = queue.shift()!;
+    for (const edge of run.edgeRuns.filter((candidate) => candidate.from === from)) {
+      if (reopenedIds.has(edge.to)) continue;
+      reopenedIds.add(edge.to);
+      queue.push(edge.to);
+    }
+  }
   for (const id of cycleIds) {
     const state = nodeState(run, id);
     state.status = 'pending';
@@ -324,9 +378,19 @@ function resetLoop(run: WorkflowRun, triggeringEdge: EdgeRun, timestamp: string)
     state.error = undefined;
     state.failureKind = undefined;
     state.selectedCondition = undefined;
+    state.approvalGranted = false;
+  }
+  for (const id of reopenedIds) {
+    if (cycleIds.has(id)) continue;
+    const state = nodeState(run, id);
+    if (state.status === 'skipped') {
+      state.status = 'pending';
+      state.error = undefined;
+      state.completedAt = undefined;
+    }
   }
   for (const edge of run.edgeRuns) {
-    if (cycleIds.has(edge.from)) edge.status = 'pending';
+    if (reopenedIds.has(edge.from)) edge.status = 'pending';
     else if (cycleIds.has(edge.to) && edge.status === 'selected') edge.status = 'rejected';
   }
   triggeringEdge.status = 'selected';
@@ -355,10 +419,13 @@ export function completeNode(source: WorkflowRun, nodeId: string, output: Record
   state.selectedCondition = selectedCondition.trim() || undefined;
   state.summary = execution.summary?.trim() || undefined;
   state.providerThreadId = execution.providerThreadId?.trim() || undefined;
+  state.runtimeJobId = execution.runtimeJobId?.trim() || undefined;
+  state.runtimeConnectionId = execution.runtimeConnectionId?.trim() || undefined;
   persistArtifacts(run, node, state, { output, selectedCondition, ...execution }, timestamp);
   state.error = undefined;
   state.failureKind = undefined;
   state.completedAt = timestamp;
+  recordVerification(run, node, state, 'passed', timestamp, 'Output schema and required artifact checks passed.');
   appendRunEvent(run, { type: 'node.completed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} completed.`, data: { outputKeys: Object.keys(output), artifactIds: [...state.artifactIds], ...(state.selectedCondition ? { selectedCondition: state.selectedCondition } : {}) } });
   if (finishRunAtTerminal(run, node)) {
     if (run.status === 'completed') validateCompletionContract(run);
@@ -388,17 +455,20 @@ export function failNode(source: WorkflowRun, nodeId: string, error: string, tim
   state.error = error.trim() || 'Node execution failed.';
   state.failureKind = failureKind;
   state.completedAt = timestamp;
+  recordVerification(run, node, state, 'failed', timestamp, state.error, failureKind);
   if (state.attempt <= node.retryLimit) {
     state.status = 'pending';
     run.status = 'running';
-    appendRunEvent(run, { type: 'node.retry-scheduled', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed and is ready to retry.`, data: { attempt: state.attempt, error: state.error, failureKind } });
+    const failureEvent = appendRunEvent(run, { type: 'node.retry-scheduled', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed and is ready to retry.`, data: { attempt: state.attempt, error: state.error, failureKind } });
+    captureAdaptationCandidate(run, node.id, failureEvent.id, `Improve ${node.name}: ${state.error}`, timestamp);
     return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
   }
   state.status = 'failed';
   for (const candidate of run.nodeRuns) if (candidate.status === 'pending') candidate.status = 'skipped';
   for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
   run.status = 'failed';
-  appendRunEvent(run, { type: 'node.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed.`, data: { attempt: state.attempt, error: state.error, failureKind } });
+  const failureEvent = appendRunEvent(run, { type: 'node.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed.`, data: { attempt: state.attempt, error: state.error, failureKind } });
+  captureAdaptationCandidate(run, node.id, failureEvent.id, `Improve ${node.name}: ${state.error}`, timestamp);
   appendRunEvent(run, { type: 'run.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: 'Workflow run failed after node retries were exhausted.' });
   return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'run-failed' };
 }
@@ -416,6 +486,8 @@ export function recoverInterruptedRun(source: WorkflowRun, timestamp = new Date(
   state.selectedCondition = undefined;
   state.summary = undefined;
   state.providerThreadId = undefined;
+  state.runtimeJobId = undefined;
+  state.runtimeConnectionId = undefined;
   state.artifactIds = [];
   state.error = 'Execution was interrupted before completion and is ready to resume.';
   state.failureKind = 'tool';
@@ -424,46 +496,238 @@ export function recoverInterruptedRun(source: WorkflowRun, timestamp = new Date(
   return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
 }
 
+export function cancelWorkflowRun(source: WorkflowRun, actor: RuntimeApprovalActor, reason = '', timestamp = new Date().toISOString()): RuntimeTransition {
+  if (!actor.id.trim() || !actor.name.trim() || !actor.role.trim()) throw new Error('Cancellation actor identity is required.');
+  if (['completed', 'failed', 'cancelled'].includes(source.status)) throw new Error(`Run cannot be cancelled from ${source.status}.`);
+  const run = copyRun(source);
+  const note = reason.trim() || 'Cancelled by the user.';
+  for (const state of run.nodeRuns) {
+    if (state.status === 'pending' || state.status === 'running' || state.status === 'waiting-approval') {
+      state.status = 'skipped';
+      state.completedAt = timestamp;
+      state.error = state.error || note;
+    }
+  }
+  for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
+  run.status = 'cancelled';
+  appendRunEvent(run, { type: 'run.cancelled', timestamp, message: `${actor.name} cancelled the workflow run.`, data: { actor: { id: actor.id.trim(), name: actor.name.trim(), role: actor.role.trim() }, reason: note } });
+  return { run: at(run, timestamp), kind: 'run-cancelled' };
+}
+
+export interface RuntimeApprovalActor {
+  id: string;
+  name: string;
+  role: string;
+}
+
+function pendingApproval(run: WorkflowRun, nodeId: string) {
+  const state = nodeState(run, nodeId);
+  if (state.status !== 'waiting-approval' || run.status !== 'paused') throw new Error(`Node ${nodeId} is not waiting for approval.`);
+  const approval = [...run.approvalRecords].reverse().find((candidate) => candidate.nodeId === nodeId && candidate.attempt === state.attempt && candidate.iteration === state.iteration && !candidate.resumedAt);
+  if (!approval) throw new Error(`Node ${nodeId} has no active approval request.`);
+  return { state, approval };
+}
+
+export function decideRuntimeApproval(source: WorkflowRun, nodeId: string, decision: RuntimeApprovalDecision, actor: RuntimeApprovalActor, feedback = '', timestamp = new Date().toISOString()) {
+  if (!actor.id.trim() || !actor.name.trim() || !actor.role.trim()) throw new Error('Approval actor identity is required.');
+  const note = feedback.trim();
+  if (decision !== 'approved' && !note) throw new Error('Feedback is required when rejecting or requesting revision.');
+  const run = copyRun(source);
+  const { approval } = pendingApproval(run, nodeId);
+  if (approval.decision) throw new Error('This approval request already has a decision. Resume it to continue.');
+  approval.decision = decision;
+  approval.decidedAt = timestamp;
+  approval.decidedBy = { id: actor.id.trim(), name: actor.name.trim(), role: actor.role.trim() };
+  approval.feedback = note || undefined;
+  const eventType = decision === 'approved' ? 'approval.approved' : decision === 'rejected' ? 'approval.rejected' : 'approval.revision-requested';
+  const message = decision === 'approved' ? 'Runtime approval granted.' : decision === 'rejected' ? 'Runtime approval rejected.' : 'Runtime revision requested.';
+  const decisionEvent = appendRunEvent(run, { type: eventType, timestamp, nodeId, taskId: approval.taskId, message, data: { approvalId: approval.id, actor: approval.decidedBy, ...(note ? { feedback: note } : {}) } });
+  if (decision === 'revision-requested') captureAdaptationCandidate(run, nodeId, decisionEvent.id, `Revision feedback for ${nodeDefinition(run, nodeId).name}: ${note}`, timestamp);
+  return at(run, timestamp);
+}
+
+export function decideRuntimeApprovalByKeyword(source: WorkflowRun, nodeId: string, keyword: string, actor: RuntimeApprovalActor, feedback = '', timestamp = new Date().toISOString()) {
+  if (!actor.id.trim() || !actor.name.trim() || !actor.role.trim()) throw new Error('Approval actor identity is required.');
+  const normalizedKeyword = keyword.trim().toLowerCase();
+  if (!normalizedKeyword) throw new Error('Choose an approval outcome.');
+  const run = copyRun(source);
+  const node = nodeDefinition(run, nodeId);
+  const option = node.approvalOptions?.find((candidate) => candidate.keyword.trim().toLowerCase() === normalizedKeyword);
+  if (!option) throw new Error(`Approval keyword is not configured for ${node.name}: ${keyword}.`);
+  const note = feedback.trim();
+  if (option.action !== 'continue' && !note) throw new Error('Feedback is required when revising or stopping a workflow.');
+  const { approval } = pendingApproval(run, nodeId);
+  if (approval.decision) throw new Error('This approval request already has a decision. Resume it to continue.');
+  const decision: RuntimeApprovalDecision = option.action === 'continue' ? 'approved' : option.action === 'revise' ? 'revision-requested' : 'rejected';
+  approval.decision = decision;
+  approval.selectedOptionId = option.id;
+  approval.keyword = option.keyword;
+  approval.outcomeAction = option.action;
+  approval.decidedAt = timestamp;
+  approval.decidedBy = { id: actor.id.trim(), name: actor.name.trim(), role: actor.role.trim() };
+  approval.feedback = note || undefined;
+  const eventType = decision === 'approved' ? 'approval.approved' : decision === 'rejected' ? 'approval.rejected' : 'approval.revision-requested';
+  const decisionEvent = appendRunEvent(run, { type: eventType, timestamp, nodeId, taskId: approval.taskId, message: `${option.label} selected at ${node.name}.`, data: { approvalId: approval.id, optionId: option.id, keyword: option.keyword, action: option.action, actor: approval.decidedBy, ...(note ? { feedback: note } : {}) } });
+  if (option.action === 'revise') captureAdaptationCandidate(run, nodeId, decisionEvent.id, `Revision feedback for ${node.name}: ${note}`, timestamp);
+  return at(run, timestamp);
+}
+
+export function decideAdaptationCandidate(source: WorkflowRun, candidateId: string, decision: 'approved' | 'rejected', actor: RuntimeApprovalActor, note = '', timestamp = new Date().toISOString()) {
+  if (!actor.id.trim() || !actor.name.trim() || !actor.role.trim()) throw new Error('Adaptation decision actor identity is required.');
+  const run = copyRun(source);
+  const candidate = run.adaptationCandidates.find((item) => item.id === candidateId);
+  if (!candidate || candidate.status !== 'proposed') throw new Error('Adaptation candidate is unavailable or already decided.');
+  candidate.status = decision;
+  candidate.decidedAt = timestamp;
+  candidate.decidedBy = { id: actor.id.trim(), name: actor.name.trim(), role: actor.role.trim() };
+  candidate.decisionNote = note.trim() || undefined;
+  appendRunEvent(run, { type: decision === 'approved' ? 'adaptation.approved' : 'adaptation.rejected', timestamp, nodeId: candidate.nodeId, message: `${candidate.decidedBy.name} ${decision} an improvement candidate.`, data: { candidateId: candidate.id, scope: candidate.scope, note: candidate.decisionNote ?? '' } });
+  return at(run, timestamp);
+}
+
+function decisionOutput(node: CompiledWorkflowNode, approval: RuntimeApprovalRecord) {
+  const output: Record<string, unknown> = {};
+  for (const key of node.outputKeys) {
+    const type = node.outputSchemas?.[key] ?? 'string';
+    if (type === 'boolean') output[key] = approval.decision === 'approved';
+    else if (type === 'number') output[key] = approval.decision === 'approved' ? 1 : 0;
+    else if (type === 'array') output[key] = approval.feedback ? [approval.feedback] : [];
+    else if (type === 'object') output[key] = { decision: approval.decision, feedback: approval.feedback ?? '', actor: approval.decidedBy };
+    else if (type === 'null') output[key] = null;
+    else output[key] = approval.decision;
+  }
+  return output;
+}
+
+function approvalRoute(run: WorkflowRun, nodeId: string, decision: RuntimeApprovalDecision, keyword?: string) {
+  const edges = outgoing(run, nodeId);
+  if (!edges.length) return '';
+  if (keyword) {
+    const exact = edges.find((edge) => edge.condition.trim().toLowerCase() === keyword.trim().toLowerCase());
+    if (exact) return exact.condition;
+    throw new Error(`This approval node has no route for the configured keyword: ${keyword}.`);
+  }
+  const patterns = decision === 'approved'
+    ? /approv|accept|proceed|pass|\byes\b|\btrue\b/i
+    : /revis|change|feedback|rework|retry|loop/i;
+  const matching = edges.find((edge) => patterns.test(edge.condition) || (decision === 'revision-requested' && nodeDefinition(run, edge.to).type === 'loop'));
+  if (matching) return matching.condition || DEFAULT_EDGE_CONDITION;
+  const fallback = edges.find((edge) => !edge.condition);
+  if (decision === 'approved' && fallback) return DEFAULT_EDGE_CONDITION;
+  if (decision === 'approved' && edges.length === 1) return edges[0].condition || DEFAULT_EDGE_CONDITION;
+  throw new Error(decision === 'revision-requested' ? 'This approval node has no revision route. Add a revision connection before compiling a new run.' : 'This approval node has no route for an approved decision.');
+}
+
+export function resumeRuntimeApproval(source: WorkflowRun, nodeId: string, actor: RuntimeApprovalActor, timestamp = new Date().toISOString()) {
+  if (!actor.id.trim() || !actor.name.trim() || !actor.role.trim()) throw new Error('Resume actor identity is required.');
+  const run = copyRun(source);
+  const { state, approval } = pendingApproval(run, nodeId);
+  if (!approval.decision || !approval.decidedAt || !approval.decidedBy) throw new Error('Record an approval decision before resuming the run.');
+  approval.resumedAt = timestamp;
+  approval.resumedBy = { id: actor.id.trim(), name: actor.name.trim(), role: actor.role.trim() };
+  appendRunEvent(run, { type: 'approval.resumed', timestamp, nodeId, taskId: approval.taskId, message: `${approval.resumedBy.name} resumed the approval checkpoint.`, data: { approvalId: approval.id, decision: approval.decision, actor: approval.resumedBy } });
+
+  if (approval.decision === 'rejected') {
+    state.status = 'failed';
+    state.error = approval.feedback || 'Execution was rejected by a human reviewer.';
+    state.failureKind = 'human-rejection';
+    state.completedAt = timestamp;
+    for (const candidate of run.nodeRuns) if (candidate.status === 'pending') candidate.status = 'skipped';
+    for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
+    run.status = 'failed';
+    appendRunEvent(run, { type: 'node.failed', timestamp, nodeId, taskId: state.taskId, message: `${nodeDefinition(run, nodeId).name} was rejected.`, data: { feedback: state.error, failureKind: state.failureKind } });
+    appendRunEvent(run, { type: 'run.failed', timestamp, nodeId, taskId: state.taskId, message: 'Workflow run stopped after human rejection.' });
+    return at(run, timestamp);
+  }
+
+  const node = nodeDefinition(run, nodeId);
+  if (node.type !== 'approval') {
+    if (approval.decision === 'revision-requested') throw new Error('Revision routing is only supported by approval nodes in this compiled run.');
+    state.status = 'pending';
+    state.attempt = Math.max(0, state.attempt - 1);
+    state.approvalGranted = true;
+    run.status = 'running';
+    return at(run, timestamp);
+  }
+
+  const selectedCondition = approvalRoute(run, nodeId, approval.decision, approval.keyword);
+  return completeNode(run, nodeId, decisionOutput(node, approval), selectedCondition, timestamp, { summary: approval.feedback || `Human decision: ${approval.decision}.` }).run;
+}
+
 export class SequentialRuntime {
   constructor(private readonly store: RunStateStore) {}
 
-  startNext(userId: string, runId: string, timestamp = new Date().toISOString()) {
-    const transition = startNextNode(this.requireRun(userId, runId), timestamp);
-    this.store.upsert(userId, transition.run);
+  async startNext(userId: string, runId: string, timestamp = new Date().toISOString()) {
+    const transition = startNextNode(await this.requireRun(userId, runId), timestamp);
+    await this.store.upsert(userId, transition.run);
     return transition;
   }
 
-  complete(userId: string, runId: string, nodeId: string, result: NodeExecutionResult, timestamp = new Date().toISOString()) {
-    const transition = completeNode(this.requireRun(userId, runId), nodeId, result.output, result.selectedCondition, timestamp, { summary: result.summary, artifacts: result.artifacts, providerThreadId: result.providerThreadId });
-    this.store.upsert(userId, transition.run);
+  async complete(userId: string, runId: string, nodeId: string, result: NodeExecutionResult, timestamp = new Date().toISOString()) {
+    const transition = completeNode(await this.requireRun(userId, runId), nodeId, result.output, result.selectedCondition, timestamp, { summary: result.summary, artifacts: result.artifacts, providerThreadId: result.providerThreadId });
+    await this.store.upsert(userId, transition.run);
     return transition;
   }
 
-  recover(userId: string, runId: string, timestamp = new Date().toISOString()) {
-    const transition = recoverInterruptedRun(this.requireRun(userId, runId), timestamp);
-    this.store.upsert(userId, transition.run);
+  async recover(userId: string, runId: string, timestamp = new Date().toISOString()) {
+    const transition = recoverInterruptedRun(await this.requireRun(userId, runId), timestamp);
+    await this.store.upsert(userId, transition.run);
     return transition;
   }
 
-  fail(userId: string, runId: string, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool') {
-    const transition = failNode(this.requireRun(userId, runId), nodeId, error, timestamp, failureKind);
-    this.store.upsert(userId, transition.run);
+  async cancel(userId: string, runId: string, actor: RuntimeApprovalActor, reason = '', timestamp = new Date().toISOString()) {
+    const transition = cancelWorkflowRun(await this.requireRun(userId, runId), actor, reason, timestamp);
+    await this.store.upsert(userId, transition.run);
+    return transition;
+  }
+
+  async decideAdaptation(userId: string, runId: string, candidateId: string, decision: 'approved' | 'rejected', actor: RuntimeApprovalActor, note = '', timestamp = new Date().toISOString()) {
+    const run = decideAdaptationCandidate(await this.requireRun(userId, runId), candidateId, decision, actor, note, timestamp);
+    await this.store.upsert(userId, run);
+    return run;
+  }
+
+  async decideApproval(userId: string, runId: string, nodeId: string, decision: RuntimeApprovalDecision, actor: RuntimeApprovalActor, feedback = '', timestamp = new Date().toISOString()) {
+    const run = decideRuntimeApproval(await this.requireRun(userId, runId), nodeId, decision, actor, feedback, timestamp);
+    await this.store.upsert(userId, run);
+    return run;
+  }
+
+  async decideApprovalByKeyword(userId: string, runId: string, nodeId: string, keyword: string, actor: RuntimeApprovalActor, feedback = '', timestamp = new Date().toISOString()) {
+    const run = decideRuntimeApprovalByKeyword(await this.requireRun(userId, runId), nodeId, keyword, actor, feedback, timestamp);
+    await this.store.upsert(userId, run);
+    return run;
+  }
+
+  async resumeApproval(userId: string, runId: string, nodeId: string, actor: RuntimeApprovalActor, timestamp = new Date().toISOString()) {
+    const run = resumeRuntimeApproval(await this.requireRun(userId, runId), nodeId, actor, timestamp);
+    await this.store.upsert(userId, run);
+    return run;
+  }
+
+  async fail(userId: string, runId: string, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool') {
+    const transition = failNode(await this.requireRun(userId, runId), nodeId, error, timestamp, failureKind);
+    await this.store.upsert(userId, transition.run);
     return transition;
   }
 
   async executeNext(userId: string, runId: string, executor: NodeTaskExecutor): Promise<RuntimeTransition> {
-    const started = this.startNext(userId, runId);
+    const started = await this.startNext(userId, runId);
     if (started.kind !== 'started' || !started.task || !started.nodeRun) return started;
     try {
       const result = await executor.execute(started.task);
-      return this.complete(userId, runId, started.nodeRun.nodeId, result);
+      const latest = await this.requireRun(userId, runId);
+      if (latest.status === 'cancelled') return { run: latest, kind: 'run-cancelled' };
+      return await this.complete(userId, runId, started.nodeRun.nodeId, result);
     } catch (error) {
-      return this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.', undefined, classifyExecutionError(error));
+      const latest = await this.requireRun(userId, runId);
+      if (latest.status === 'cancelled') return { run: latest, kind: 'run-cancelled' };
+      return await this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.', undefined, classifyExecutionError(error));
     }
   }
 
-  private requireRun(userId: string, runId: string) {
-    const run = this.store.read(userId, runId);
+  private async requireRun(userId: string, runId: string) {
+    const run = await this.store.read(userId, runId);
     if (!run) throw new Error('Run was not found.');
     return run;
   }

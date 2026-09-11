@@ -31,6 +31,22 @@ describe('routed graph and skill workspaces', () => {
     expect(dashboard).not.toContain('{skillForm && <SkillModal');
   });
 
+  it('grants workspace access only for a specific project assignment', async () => {
+    const [dashboard, graph, legacyCreator, assignment] = await Promise.all([
+      source('src/components/workflow-dashboard.tsx'),
+      source('src/components/phase3-graph-editor.tsx'),
+      source('src/components/workflow-workspace.tsx'),
+      source('src/components/assignment-modal.tsx')
+    ]);
+
+    expect(dashboard).not.toContain('id="create-sandbox"');
+    expect(dashboard).not.toContain('id="graph-sandbox"');
+    expect(graph).not.toContain('id="graph-sandbox"');
+    expect(legacyCreator).not.toContain('id="sandbox-mode"');
+    expect(assignment).toContain('id="assignment-sandbox"');
+    expect(assignment).toContain('I confirm this assignment may write inside the selected project root.');
+  });
+
   it('routes app back actions and logos to the studio instead of the landing page', async () => {
     const [shell, dashboard, graph, skills, landing] = await Promise.all([
       source('src/components/studio-page-shell.tsx'),
@@ -60,6 +76,7 @@ describe('routed graph and skill workspaces', () => {
     expect(landing).toContain('.page svg { width:22px; height:22px;');
     expect(landing).not.toMatch(/(?:navCta|promiseRow|stageRail|nodeIcon|howCopy)[^}]*svg[^}]*width:(?:12|14|15|18)px/);
     expect(authForm).toContain('placeholder="e.g. Alex Morgan"');
+    expect(authForm).toContain('placeholder="e.g. Software Developer"');
     expect(authForm).toContain('placeholder="you@company.com"');
     expect(authForm).toContain("placeholder={isSignup ? 'At least 8 characters' : 'Enter your password'}");
   });

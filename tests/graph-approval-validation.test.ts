@@ -65,4 +65,76 @@ describe('Phase 3 graph approval validation', () => {
     const ready = createProjectWorkflow({ project, workflow, graphOverride: plan, inputOverrides: { requirementsSources: project.rootPath }, permissions: { allowedWorkspacePaths: [project.rootPath] } });
     expect(validateWorkflowGraph(plan, [], ready).errors).toEqual([]);
   });
+
+  it('treats an entry value normalized by the same node as an external assignment input', () => {
+    const plan = graph();
+    plan.nodes[0].inputKeys = ['traceabilityTargets'];
+    plan.nodes[0].outputKeys = ['traceabilityTargets', ...plan.nodes[0].outputKeys];
+    expect(workflowExternalInputKeys(plan)).toContain('traceabilityTargets');
+    expect(validateWorkflowGraph(plan).errors.join(' ')).not.toContain('traceabilityTargets');
+  });
+
+  it('allows downstream loop-carried context as conditional data and warns about the first pass', () => {
+    const plan = graph();
+    const entry = plan.nodes[0];
+    const decision = { id: 'context-decision', name: 'Check context', type: 'validation' as const, prompt: 'Check context.', skillIds: [], inputKeys: [...entry.outputKeys], outputKeys: ['contextDecision'], retryLimit: 0, requiresApproval: false };
+    const success = { ...plan.nodes.find((node) => node.type === 'success')!, inputKeys: ['inspection'] };
+    const failure = plan.nodes.find((node) => node.type === 'failure')!;
+    const contextLoop = { id: 'context-loop', name: 'Request context', type: 'loop' as const, prompt: 'Request missing context.', skillIds: [], inputKeys: [...decision.outputKeys], outputKeys: ['contextResponses'], retryLimit: 0, requiresApproval: false };
+    const inspect = { id: 'inspect-context', name: 'Inspect with context', type: 'agent' as const, prompt: 'Inspect with optional supplied context.', skillIds: [], inputKeys: [...decision.outputKeys, 'contextResponses'], outputKeys: ['inspection'], retryLimit: 0, requiresApproval: false };
+    plan.nodes = [entry, decision, contextLoop, inspect, success, failure];
+    plan.edges = [
+      { from: entry.id, to: decision.id },
+      { from: decision.id, to: inspect.id, condition: 'sufficient' },
+      { from: decision.id, to: contextLoop.id, condition: 'missing' },
+      { from: contextLoop.id, to: decision.id, condition: 'supplied' },
+      { from: contextLoop.id, to: failure.id, condition: 'unresolved' },
+      { from: inspect.id, to: success.id, condition: 'accepted' },
+      { from: inspect.id, to: failure.id, condition: 'blocked' }
+    ];
+    const validation = validateWorkflowGraph(plan);
+    expect(validation.errors.join(' ')).not.toContain('contextResponses');
+    expect(validation.warnings.join(' ')).toContain('contextResponses only after a loop');
+  });
+
+  it('allows a bounded revision cycle to update state without reporting duplicate producers or false first-pass warnings', () => {
+    const plan = graph();
+    const work = plan.nodes[0];
+    const success = { ...plan.nodes[1], inputKeys: ['result'] };
+    const failure = plan.nodes[2];
+    const revision = { id: 'revision-loop', name: 'Revise result', type: 'loop' as const, prompt: 'Revise the result or choose an outcome.', skillIds: [], inputKeys: ['result'], outputKeys: ['result', 'decision'], retryLimit: 0, requiresApproval: false };
+    plan.nodes = [work, revision, success, failure];
+    plan.edges = [
+      { from: work.id, to: revision.id },
+      { from: revision.id, to: work.id, condition: 'revise' },
+      { from: revision.id, to: success.id, condition: 'accepted' },
+      { from: revision.id, to: failure.id, condition: 'blocked' }
+    ];
+
+    const validation = validateWorkflowGraph(plan);
+    expect(validation.errors.join(' ')).not.toContain('multiple producers');
+    expect(validation.warnings.join(' ')).not.toContain('result only after a loop');
+  });
+
+  it('supports canonical state updates across consecutive bounded revision cycles', () => {
+    const plan = graph();
+    const initial = plan.nodes[0];
+    const success = { ...plan.nodes[1], inputKeys: ['artifact'] };
+    const failure = plan.nodes[2];
+    const revise = { id: 'revise', name: 'Revise prompts', type: 'loop' as const, prompt: 'Revise prompts.', skillIds: [], inputKeys: ['result'], outputKeys: ['result'], retryLimit: 0, requiresApproval: false };
+    const generate = { id: 'generate', name: 'Generate screens', type: 'agent' as const, prompt: 'Generate screens.', skillIds: [], inputKeys: ['result'], outputKeys: ['artifact'], retryLimit: 0, requiresApproval: false };
+    const regenerate = { id: 'regenerate', name: 'Regenerate screens', type: 'loop' as const, prompt: 'Regenerate screens.', skillIds: [], inputKeys: ['result', 'artifact'], outputKeys: ['result', 'artifact'], retryLimit: 0, requiresApproval: false };
+    plan.nodes = [initial, revise, generate, regenerate, success, failure];
+    plan.edges = [
+      { from: initial.id, to: revise.id },
+      { from: revise.id, to: initial.id, condition: 'revise prompts' },
+      { from: revise.id, to: generate.id, condition: 'prompts accepted' },
+      { from: generate.id, to: regenerate.id },
+      { from: regenerate.id, to: generate.id, condition: 'regenerate' },
+      { from: regenerate.id, to: success.id, condition: 'accepted' },
+      { from: regenerate.id, to: failure.id, condition: 'blocked' }
+    ];
+
+    expect(validateWorkflowGraph(plan).errors.join(' ')).not.toContain('multiple producers');
+  });
 });

@@ -1,19 +1,26 @@
-import path from 'node:path';
 import type { Project, ProjectWorkflow, Skill, Workflow } from '@/src/domain/workspace';
-import { JsonStore } from './json-store';
+import { PostgresStore } from './postgres-store';
+
+type RecordStore<T extends { id: string }> = Pick<PostgresStore<T>, 'readAll' | 'writeAll' | 'upsert' | 'remove'>;
 
 export interface WorkspaceStores {
-  projects: JsonStore<Project>;
-  workflows: JsonStore<Workflow>;
-  projectWorkflows: JsonStore<ProjectWorkflow>;
-  skills: JsonStore<Skill>;
+  projects: RecordStore<Project>;
+  workflows: RecordStore<Workflow>;
+  projectWorkflows: RecordStore<ProjectWorkflow>;
+  skills: RecordStore<Skill>;
 }
 
-export function createWorkspaceStores(dataDirectory: string): WorkspaceStores {
+export function createWorkspaceStores(_dataDirectory: string, userId?: string): WorkspaceStores {
   return {
-    projects: new JsonStore<Project>(path.join(dataDirectory, 'projects.json')),
-    workflows: new JsonStore<Workflow>(path.join(dataDirectory, 'workflow-definitions.json')),
-    projectWorkflows: new JsonStore<ProjectWorkflow>(path.join(dataDirectory, 'project-workflows.json')),
-    skills: new JsonStore<Skill>(path.join(dataDirectory, 'skills.json'))
+    projects: new PostgresStore<Project>('projects', userId),
+    workflows: new PostgresStore<Workflow>('workflow-definitions', userId),
+    projectWorkflows: new PostgresStore<ProjectWorkflow>('project-workflows', userId),
+    skills: new PostgresStore<Skill>('skills', userId)
   };
+}
+
+export async function migrateLegacyWorkspaceForSoleUser(dataDirectory?: string, userId?: string) {
+  void dataDirectory;
+  void userId;
+  return 0;
 }

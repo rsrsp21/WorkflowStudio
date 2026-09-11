@@ -14,10 +14,7 @@ export default function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [role, setRole] = useState('builder');
-  const [roleOpen, setRoleOpen] = useState(false);
   const isSignup = mode === 'signup';
-  const roles = [{ value: 'builder', label: 'Builder' }, { value: 'reviewer', label: 'Reviewer' }, { value: 'administrator', label: 'Administrator' }];
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('');
@@ -39,7 +36,7 @@ export default function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
       <Link className={styles.brand} href="/" aria-label="Workflow Studio landing page"><Image src="/workflow-studio-logo.png" alt="" width={64} height={34} priority /><span><strong>Workflow Studio</strong></span></Link>
       <nav aria-label="Public navigation"><Link href="/#capabilities">Capabilities</Link><Link href="/#how-it-works">How it works</Link><Link className={styles.loginLink} href="/login">Log in</Link><LandingThemeToggle className={styles.themeToggle} /></nav>
     </header>
-    <main className={styles.page}>
+    <main id="main-content" tabIndex={-1} className={styles.page}>
       <section className={styles.intro}>
         <h1>{isSignup ? 'Build agent workflows with control from day one.' : 'Return to work you can see, shape, and trust.'}</h1>
         <p>Plan reusable agent systems, inspect every path, bind them to real projects, and keep human approval where it matters.</p>
@@ -51,13 +48,14 @@ export default function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
           {isSignup && <label>Name<input name="name" autoComplete="name" minLength={2} placeholder="e.g. Alex Morgan" required /></label>}
           <label>Email<input name="email" type="email" autoComplete="email" placeholder="you@company.com" required /></label>
           <label>Password<span className={styles.passwordField}><input name="password" type={showPassword ? 'text' : 'password'} autoComplete={isSignup ? 'new-password' : 'current-password'} minLength={8} placeholder={isSignup ? 'At least 8 characters' : 'Enter your password'} required /><button className={styles.passwordToggle} type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((current) => !current)}><svg viewBox="0 0 24 24" aria-hidden="true">{showPassword ? <><path d="M3 3l18 18" /><path d="M10.6 10.7a2 2 0 0 0 2.7 2.7M9.9 4.2A10.9 10.9 0 0 1 12 4c6.5 0 10 8 10 8a18.7 18.7 0 0 1-2.1 3.2M6.2 6.2C3.5 8 2 12 2 12s3.5 8 10 8a9.8 9.8 0 0 0 4.1-.9" /></> : <><path d="M2 12s3.5-8 10-8 10 8 10 8-3.5 8-10 8S2 12 2 12Z" /><circle cx="12" cy="12" r="2.5" /></>}</svg></button></span></label>
-          {isSignup && <label>Role<span className={styles.roleSelect} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setRoleOpen(false); }}><input type="hidden" name="role" value={role} /><button className={styles.roleTrigger} type="button" role="combobox" aria-expanded={roleOpen} aria-controls="signup-role-options" onClick={() => setRoleOpen((current) => !current)}><span>{roles.find((item) => item.value === role)?.label}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg></button>{roleOpen && <span className={styles.roleOptions} id="signup-role-options" role="listbox">{roles.map((item) => <button className={item.value === role ? styles.selectedRole : ''} type="button" role="option" aria-selected={item.value === role} key={item.value} onClick={() => { setRole(item.value); setRoleOpen(false); }}>{item.label}{item.value === role && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}</button>)}</span>}</span></label>}
+          {isSignup && <input type="hidden" name="role" value="builder" />}
+          {isSignup && <label>Position<input name="position" autoComplete="organization-title" minLength={2} maxLength={80} placeholder="e.g. Software Developer" required /></label>}
           {error && <p className={styles.error} role="alert">{error}</p>}
           <button type="submit" disabled={busy}>{busy ? 'Please wait…' : isSignup ? 'Create account' : 'Sign in'}</button>
         </form>
         <p className={styles.switch}>{isSignup ? 'Already have an account?' : 'New to Workflow Studio?'} <Link href={isSignup ? '/login' : '/signup'}>{isSignup ? 'Sign in' : 'Create account'}</Link></p>
       </section>
     </main>
-    <footer className={styles.footer}><Link className={styles.footerBrand} href="/">Workflow Studio</Link><p>© Endava. All Rights Reserved.</p><a className={styles.footerEndava} href="https://www.endava.com/" target="_blank" rel="noreferrer" aria-label="Endava" /></footer>
+    <footer className={styles.footer}><Link className={styles.footerBrand} href="/">Workflow Studio</Link><p>© Workflow Studio. All Rights Reserved.</p></footer>
   </div>;
 }

@@ -14,8 +14,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs();
   vi.resetModules();
   await rm(directory, { recursive: true, force: true });
@@ -23,9 +23,9 @@ afterEach(async () => {
 
 async function authenticatedHeaders() {
   const { createSession, createUser } = await import('@/src/auth/auth');
-  const user = createUser({ name: 'Safety tester', email: 'safety@example.com', password: 'password-123', role: 'builder' });
+  const user = await createUser({ name: 'Safety tester', email: 'safety@example.com', password: 'password-123', role: 'builder' });
   if (!user) throw new Error('Test user was not created.');
-  const session = createSession(user.id);
+  const session = await createSession(user.id);
   return { user, headers: { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` } };
 }
 
@@ -77,7 +77,7 @@ describe('Phase 5 API safety and concurrency controls', () => {
   }, 15000);
 
   it('requires elevated permission confirmations and makes assignment mutations idempotent and stale-safe', async () => {
-    const { headers } = await authenticatedHeaders();
+    const { user, headers } = await authenticatedHeaders();
     const workflowRoute = await import('@/src/app/api/workflows/route');
     const plan = structuredClone(STARTER_WORKFLOWS[0]);
     plan.id = 'assignment-safe-workflow';
@@ -88,7 +88,7 @@ describe('Phase 5 API safety and concurrency controls', () => {
     await mkdir(rootPath);
     const project = createProject({ id: 'assignment-safe-project', name: 'Safe project', rootPath, workspaceKind: 'workspace' });
     const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
-    const stores = createWorkspaceStores(directory);
+    const stores = createWorkspaceStores(directory, user.id);
     await stores.projects.writeAll([project]);
     const assignmentRoute = await import('@/src/app/api/assignments/route');
     const malformed = await assignmentRoute.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers, body: 'null' }));

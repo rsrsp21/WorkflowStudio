@@ -7,8 +7,8 @@ import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 let directory = '';
 
 afterEach(async () => {
-  const { resetDatabaseForTests } = await import('@/src/storage/sqlite');
-  resetDatabaseForTests();
+  const { resetDatabaseForTests } = await import('@/src/storage/async-database');
+  await resetDatabaseForTests();
   vi.unstubAllEnvs(); vi.resetModules();
   if (directory) await rm(directory, { recursive: true, force: true });
   directory = '';
@@ -16,9 +16,9 @@ afterEach(async () => {
 
 async function authenticatedHeaders() {
   const { createSession, createUser } = await import('@/src/auth/auth');
-  const user = createUser({ name: 'Definition Approver', email: 'definition@example.com', password: 'password-123', role: 'reviewer' });
+  const user = await createUser({ name: 'Definition Approver', email: 'definition@example.com', password: 'password-123', role: 'reviewer' });
   if (!user) throw new Error('Test user was not created.');
-  const session = createSession(user.id);
+  const session = await createSession(user.id);
   return { user, headers: { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` } };
 }
 
@@ -43,6 +43,6 @@ describe('Phase 5 reusable definition approval API', () => {
     expect(result.workflow.harness.allowedWorkspacePaths).toEqual(plan.harness.allowedWorkspacePaths);
 
     const { createWorkspaceStores } = await import('@/src/storage/workspace-stores');
-    expect(await createWorkspaceStores(directory).projectWorkflows.readAll()).toEqual([]);
+    expect(await createWorkspaceStores(directory, user.id).projectWorkflows.readAll()).toEqual([]);
   }, 15000);
 });

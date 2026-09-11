@@ -1,7 +1,5 @@
 node_modules/
 data/*.json
-data/*.sqlite
-data/*.sqlite-*
 data/*.db
 data/*.db-*
 data/*.bak
@@ -16,8 +14,11 @@ data/*.tmp
 .next-corrupt-backup/
 .codex-runtime/
 release/
+public/downloads/
 release-validation/
+backups/
 next-env.d.ts
 *.tsbuildinfo
 *.log
 *.tmp
+.workflow-studio-runtime.json
