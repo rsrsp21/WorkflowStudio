@@ -1,9 +1,10 @@
 import type { WorkflowPlan } from './models';
 import type { ProjectWorkflow, Skill } from './workspace';
 import type { RuntimeConnection } from './runtime-connection';
+import { companionSupportsVerbosity } from './runtime-connection';
 import { resolveModelSettings, supportsModelReasoning } from './model-settings';
 
-export type CapabilityIssueKind = 'skill' | 'tool' | 'credential' | 'companion' | 'model' | 'reasoning';
+export type CapabilityIssueKind = 'skill' | 'tool' | 'credential' | 'companion' | 'model' | 'reasoning' | 'model-settings';
 export interface CapabilityIssue { kind: CapabilityIssueKind; key: string; message: string; }
 
 /** Returns blocking capability gaps before a run is compiled or dispatched. */
@@ -31,6 +32,7 @@ export function checkWorkflowCapabilities(plan: WorkflowPlan, assignment: Projec
   if (!companionOnline) issues.push({ kind: 'companion', key: 'companion', message: 'Companion is disconnected. Pair the local Workflow Studio companion before running this workflow.' });
   for (const node of plan.nodes.filter((candidate) => ['agent', 'codex', 'tool', 'validation'].includes(candidate.type))) {
     const resolved = resolveModelSettings(node.modelSettings, plan.modelSettings, organizationSettings);
+    if (resolved.verbosity && runtime && !companionSupportsVerbosity(runtime.companionVersion)) issues.push({ kind: 'model-settings', key: `${node.id}:verbosity`, message: `Update the companion to version 0.1.1 or later to apply output verbosity for ${node.name}.` });
     if (companionOnline && runtime && (!runtime.supportedModels?.length || !runtime.supportedModels.includes(resolved.model))) issues.push({ kind: 'model', key: `${node.id}:${resolved.model}`, message: `Model ${resolved.model} is unavailable in the paired runtime for node ${node.name}.` });
     if (companionOnline && runtime && (!runtime.supportedReasoningEfforts?.length || !runtime.supportedReasoningEfforts.includes(resolved.reasoningEffort))) issues.push({ kind: 'reasoning', key: `${node.id}:${resolved.reasoningEffort}`, message: `Reasoning effort ${resolved.reasoningEffort} is unavailable for model ${resolved.model} on node ${node.name}.` });
     if (!supportsModelReasoning(resolved.model, resolved.reasoningEffort)) issues.push({ kind: 'reasoning', key: `${node.id}:${resolved.model}:${resolved.reasoningEffort}`, message: `Model ${resolved.model} does not support ${resolved.reasoningEffort} reasoning on node ${node.name}.` });

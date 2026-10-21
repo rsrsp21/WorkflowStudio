@@ -60,7 +60,7 @@ describe('Phase 3 graph approval validation', () => {
     const project = createProject({ id: 'review-project', name: 'Review', rootPath: plan.workspacePath, workspaceKind: 'workspace' });
     const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Review', status: 'published' });
     const missingInput = createProjectWorkflow({ project, workflow, graphOverride: plan, permissions: { allowedWorkspacePaths: [project.rootPath] } });
-    expect(validateWorkflowGraph(plan, [], missingInput).errors).toEqual(['Assignment input is required: requirementsSources.']);
+    expect(validateWorkflowGraph(plan, [], missingInput).errors).toEqual([]);
 
     const ready = createProjectWorkflow({ project, workflow, graphOverride: plan, inputOverrides: { requirementsSources: project.rootPath }, permissions: { allowedWorkspacePaths: [project.rootPath] } });
     expect(validateWorkflowGraph(plan, [], ready).errors).toEqual([]);

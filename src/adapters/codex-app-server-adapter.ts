@@ -98,6 +98,7 @@ class CodexAppServerClient {
     await this.request('initialize', {
       clientInfo: { name: 'workflow_studio', title: 'Workflow Studio', version: '0.1.0' },
       capabilities: {
+        experimentalApi: true,
         optOutNotificationMethods: [
           'remoteControl/status/changed',
           'mcpServer/startupStatus/updated'
@@ -306,7 +307,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
         ephemeral: true,
         serviceName: 'workflow_studio_execution',
         model: request.modelSettings.model,
-        config: { model_reasoning_effort: request.modelSettings.reasoningEffort }
+        config: { model_reasoning_effort: request.modelSettings.reasoningEffort, ...(request.modelSettings.verbosity ? { model_verbosity: request.modelSettings.verbosity } : {}) }
       });
       providerThreadId = threadResult.thread?.id;
       if (!providerThreadId) throw new Error('Codex App Server did not return a focused-task thread id.');

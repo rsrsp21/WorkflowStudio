@@ -1,6 +1,6 @@
 {
   "name": "workflow-studio-companion",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Private local runtime for Workflow Studio",
   "author": "Workflow Studio",
   "private": true,

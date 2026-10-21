@@ -1,5 +1,7 @@
 import { appendRunEvent, type CompiledWorkflowNode, type EdgeRun, type NodeRun, type RunArtifact, type RuntimeApprovalDecision, type RuntimeApprovalRecord, type RuntimeFailureKind, type WorkflowRun } from './runtime';
 import { assertRuntimeWorkspaceBoundary, isWithinWorkspaceRoot, resolveArtifactPath } from './workspace-boundary';
+import { executionHarness, executionModelSettings } from './run-execution-settings';
+import { isRuntimeUnavailable } from './runtime-unavailable';
 
 export interface FocusedNodeTask {
   runId: string;
@@ -40,7 +42,7 @@ export interface RuntimeTransition {
   run: WorkflowRun;
   nodeRun?: NodeRun;
   task?: FocusedNodeTask;
-  kind: 'started' | 'waiting-approval' | 'retried' | 'completed' | 'branched' | 'looped' | 'run-completed' | 'run-failed' | 'run-cancelled';
+  kind: 'started' | 'waiting-runtime' | 'waiting-approval' | 'retried' | 'completed' | 'branched' | 'looped' | 'run-completed' | 'run-failed' | 'run-cancelled';
 }
 
 export interface RunStateStore {
@@ -156,7 +158,7 @@ function activeAncestorIds(run: WorkflowRun, nodeId: string) {
 export function resolveNodeInput(run: WorkflowRun, nodeId: string): Record<string, unknown> {
   const node = nodeDefinition(run, nodeId);
   const ancestors = activeAncestorIds(run, nodeId);
-  const available = new Map<string, unknown>(Object.entries(run.compiledWorkflow.assignmentInputs ?? {}));
+  const available = new Map<string, unknown>([...Object.entries(run.compiledWorkflow.assignmentInputs ?? {}), ...Object.entries(run.runtimeInputs ?? {})]);
   const producers = run.compiledWorkflow.nodes.flatMap((compiledNode, order) => {
     if (!ancestors.has(compiledNode.id)) return [];
     const state = nodeState(run, compiledNode.id);
@@ -210,11 +212,11 @@ function focusedTask(run: WorkflowRun, node: CompiledWorkflowNode, state: NodeRu
     taskId: state.taskId,
     attempt: state.attempt,
     iteration: state.iteration,
-    node: structuredClone(node),
+    node: { ...structuredClone(node), modelSettings: executionModelSettings(run, node) },
     input: structuredClone(state.input ?? {}),
     edgeConditions: conditions,
     approvedAdaptations: (run.compiledWorkflow.approvedAdaptations ?? []).filter((item) => item.nodeId === node.id).map(({ id, scope, summary, sourceRunId }) => ({ id, scope, summary, sourceRunId })),
-    harness: structuredClone(run.compiledWorkflow.harness),
+    harness: structuredClone(state.executionSettings?.harness ?? executionHarness(run)),
     context: {
       userId: run.userId,
       projectId: run.projectId,
@@ -255,6 +257,7 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
   state.error = undefined;
   state.failureKind = undefined;
   state.approvalGranted = false;
+  state.executionSettings = { revision: run.executionConfiguration?.revision ?? 0, modelSettings: executionModelSettings(run, node), harness: structuredClone(executionHarness(run)) };
   if ((node.requiresApproval || node.type === 'approval') && !approvalGranted) {
     state.status = 'waiting-approval';
     run.status = 'paused';
@@ -264,8 +267,10 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
     return { run: at(run, timestamp), nodeRun: structuredClone(state), task: focusedTask(run, node, state), kind: 'waiting-approval' };
   }
   state.status = 'running';
+  run.runtimeWaiting = undefined;
   run.status = 'running';
-  appendRunEvent(run, { type: 'node.started', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} started with ${node.modelSettings.model} (${node.modelSettings.reasoningEffort}).`, data: { attempt: state.attempt, iteration: state.iteration, model: node.modelSettings.model, reasoningEffort: node.modelSettings.reasoningEffort, modelSource: node.modelSettings.modelSource, reasoningSource: node.modelSettings.reasoningSource } });
+  const settings = state.executionSettings.modelSettings;
+  appendRunEvent(run, { type: 'node.started', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} started with ${settings.model} (${settings.reasoningEffort}).`, data: { attempt: state.attempt, iteration: state.iteration, ...settings, executionSettingsRevision: state.executionSettings.revision, harness: state.executionSettings.harness } });
   return { run: at(run, timestamp), nodeRun: structuredClone(state), task: focusedTask(run, node, state), kind: 'started' };
 }
 
@@ -300,11 +305,12 @@ function persistArtifacts(run: WorkflowRun, node: CompiledWorkflowNode, state: N
   const missing = (node.requiredArtifacts ?? []).filter((label) => !artifacts.some((artifact) => artifact.description.trim().toLowerCase() === label.trim().toLowerCase()));
   if (missing.length) throw new RuntimeContractError(`Node artifacts are missing required labels: ${missing.join(', ')}.`);
   if (!artifacts.length) return;
-  const boundary = assertRuntimeWorkspaceBoundary(run.rootPath, run.compiledWorkflow.harness);
+  const harness = state.executionSettings?.harness ?? executionHarness(run);
+  const boundary = assertRuntimeWorkspaceBoundary(run.rootPath, harness);
   for (const artifact of artifacts) {
     if (!artifact.description.trim()) throw new RuntimeContractError('Focused node artifact description is required.');
     if (!isWithinWorkspaceRoot(artifact.rootPath, boundary.rootPath) || !isWithinWorkspaceRoot(boundary.rootPath, artifact.rootPath)) throw new Error('Focused node artifact root does not match the approved project root.');
-    if (artifact.sandboxMode !== run.compiledWorkflow.harness.sandboxMode || artifact.writeAllowed !== boundary.writeAllowed) throw new Error('Focused node artifact permissions do not match the compiled harness.');
+    if (artifact.sandboxMode !== harness.sandboxMode || artifact.writeAllowed !== boundary.writeAllowed) throw new Error('Focused node artifact permissions do not match the execution harness.');
     const id = `${run.id}:artifact:${run.artifacts.length + 1}`;
     run.artifacts.push({ ...artifact, id, runId: run.id, nodeId: node.id, taskId: state.taskId, path: resolveArtifactPath(artifact.path, boundary.rootPath), rootPath: boundary.rootPath, createdAt: timestamp });
     state.artifactIds.push(id);
@@ -344,10 +350,10 @@ function resetLoop(run: WorkflowRun, triggeringEdge: EdgeRun, timestamp: string)
   const loopNode = run.compiledWorkflow.nodes.find((node) => path.includes(node.id) && node.type === 'loop');
   if (!loopNode) throw new Error(`Selected edge closes a cycle without a loop node: ${triggeringEdge.from} -> ${triggeringEdge.to}.`);
   const currentCount = run.loopIterations[loopNode.id] ?? 0;
-  if (currentCount >= run.compiledWorkflow.maxLoopIterations) {
+  if (currentCount >= executionHarness(run).maxLoopIterations) {
     const loopState = nodeState(run, loopNode.id);
     loopState.status = 'failed';
-    loopState.error = `Loop limit exhausted after ${run.compiledWorkflow.maxLoopIterations} iterations.`;
+    loopState.error = `Loop limit exhausted after ${executionHarness(run).maxLoopIterations} iterations.`;
     loopState.completedAt = timestamp;
     for (const state of run.nodeRuns) if (state.status === 'pending') state.status = 'skipped';
     for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
@@ -436,7 +442,7 @@ export function completeNode(source: WorkflowRun, nodeId: string, output: Record
   const selectedRoutes = outgoing(run, nodeId).filter((edge) => edge.status === 'selected').map((edge) => ({ to: edge.to, condition: edge.condition || DEFAULT_EDGE_CONDITION }));
   if (selectedRoutes.length) appendRunEvent(run, { type: 'route.selected', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} selected ${selectedRoutes.length} outgoing route${selectedRoutes.length === 1 ? '' : 's'}.`, data: { routes: selectedRoutes } });
   if (routed === 'exhausted') {
-    appendRunEvent(run, { type: 'loop.exhausted', timestamp, nodeId: node.id, taskId: state.taskId, message: `Loop limit exhausted after ${run.compiledWorkflow.maxLoopIterations} iterations.` });
+    appendRunEvent(run, { type: 'loop.exhausted', timestamp, nodeId: node.id, taskId: state.taskId, message: `Loop limit exhausted after ${executionHarness(run).maxLoopIterations} iterations.` });
     appendRunEvent(run, { type: 'run.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: 'Workflow run failed because its loop limit was exhausted.' });
     return { run: at(run, timestamp), nodeRun: structuredClone(nodeState(run, nodeId)), kind: 'run-failed' };
   }
@@ -445,6 +451,22 @@ export function completeNode(source: WorkflowRun, nodeId: string, output: Record
   if (run.status === 'completed') appendRunEvent(run, { type: 'run.completed', timestamp, nodeId: node.id, taskId: state.taskId, message: 'Workflow run completed.' });
   const kind = routed === 'looped' ? 'looped' : routed === 'branched' ? 'branched' : run.status === 'completed' ? 'run-completed' : 'completed';
   return { run: at(run, timestamp), nodeRun: structuredClone(nodeState(run, nodeId)), kind };
+}
+
+export function waitForRuntime(source: WorkflowRun, nodeId: string, message: string, timestamp = new Date().toISOString()): RuntimeTransition {
+  const run = copyRun(source);
+  const state = nodeState(run, nodeId);
+  if (state.status !== 'running') throw new Error(`Node ${nodeId} is not running.`);
+  state.status = 'pending';
+  state.attempt = Math.max(0, state.attempt - 1);
+  state.startedAt = undefined;
+  state.completedAt = undefined;
+  state.error = undefined;
+  state.failureKind = undefined;
+  run.runtimeWaiting = { nodeId, since: run.runtimeWaiting?.since ?? timestamp, message };
+  run.status = 'running';
+  appendRunEvent(run, { type: 'node.runtime-waiting', timestamp, nodeId, taskId: state.taskId, message });
+  return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'waiting-runtime' };
 }
 
 export function failNode(source: WorkflowRun, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool'): RuntimeTransition {
@@ -456,7 +478,7 @@ export function failNode(source: WorkflowRun, nodeId: string, error: string, tim
   state.failureKind = failureKind;
   state.completedAt = timestamp;
   recordVerification(run, node, state, 'failed', timestamp, state.error, failureKind);
-  if (state.attempt <= node.retryLimit) {
+  if (state.attempt <= (run.executionConfiguration ? executionHarness(run).maxRetries : node.retryLimit)) {
     state.status = 'pending';
     run.status = 'running';
     const failureEvent = appendRunEvent(run, { type: 'node.retry-scheduled', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed and is ready to retry.`, data: { attempt: state.attempt, error: state.error, failureKind } });
@@ -509,6 +531,8 @@ export function cancelWorkflowRun(source: WorkflowRun, actor: RuntimeApprovalAct
     }
   }
   for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
+  run.pendingInput = undefined;
+  run.runtimeWaiting = undefined;
   run.status = 'cancelled';
   appendRunEvent(run, { type: 'run.cancelled', timestamp, message: `${actor.name} cancelled the workflow run.`, data: { actor: { id: actor.id.trim(), name: actor.name.trim(), role: actor.role.trim() }, reason: note } });
   return { run: at(run, timestamp), kind: 'run-cancelled' };
@@ -722,6 +746,11 @@ export class SequentialRuntime {
     } catch (error) {
       const latest = await this.requireRun(userId, runId);
       if (latest.status === 'cancelled') return { run: latest, kind: 'run-cancelled' };
+      if (isRuntimeUnavailable(error)) {
+        const transition = waitForRuntime(latest, started.nodeRun.nodeId, (error as Error).message);
+        await this.store.upsert(userId, transition.run);
+        return transition;
+      }
       return await this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.', undefined, classifyExecutionError(error));
     }
   }

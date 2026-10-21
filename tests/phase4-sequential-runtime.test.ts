@@ -7,6 +7,7 @@ import { compileWorkflowRun } from '@/src/domain/runtime';
 import { SequentialRuntime, startNextNode } from '@/src/domain/runtime-engine';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
 import { testAssignmentApproval } from './test-helpers';
+import { RuntimeUnavailableError } from '@/src/domain/runtime-unavailable';
 
 let directory = '';
 
@@ -62,6 +63,24 @@ async function persistedRuntime() {
 }
 
 describe('Phase 4 sequential runtime', () => {
+  it('waits through repeated disconnects without spending attempts and resumes the same task', async () => {
+    const { user, run, runtime } = await persistedRuntime();
+    for (let index = 0; index < 3; index++) {
+      const waiting = await runtime.executeNext(user.id, run.id, { execute: async () => { throw new RuntimeUnavailableError(); } });
+      expect(waiting.kind).toBe('waiting-runtime');
+      expect(waiting.run.status).toBe('running');
+      expect(waiting.nodeRun).toMatchObject({ nodeId: 'inspect', status: 'pending', attempt: 0 });
+      expect(waiting.run.verificationResults).toHaveLength(0);
+      expect(waiting.run.events.some((event) => event.type === 'node.retry-scheduled')).toBe(false);
+    }
+    const resumed = await runtime.executeNext(user.id, run.id, { execute: async (task) => {
+      expect(task.attempt).toBe(1);
+      return { output: { inventory: ['requirements.md'] } };
+    } });
+    expect(resumed.run.runtimeWaiting).toBeUndefined();
+    expect(resumed.nodeRun).toMatchObject({ status: 'completed', attempt: 1 });
+  });
+
   it('executes one node at a time, persists transitions, and resolves prior outputs', async () => {
     const { user, run, repository, runtime } = await persistedRuntime();
     const seenInputs: Record<string, unknown>[] = [];

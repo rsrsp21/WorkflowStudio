@@ -27,6 +27,16 @@ function response(overrides: Record<string, unknown> = {}) {
 }
 
 describe('focused Codex task execution', () => {
+  it('limits inherited skill criteria to the current stage while retaining their instructions', () => {
+    const task = request();
+    task.skills[0].validationCriteria = ['The final package receives human approval.'];
+    const prompt = buildFocusedTaskPrompt(task);
+
+    expect(prompt).toContain('The final package receives human approval.');
+    expect(prompt).toContain('Workflow completion criteria and checks for downstream deliverables or later human approvals are not prerequisites for this node unless its instructions or declared inputs explicitly require them.');
+    expect(prompt).toContain('For shared skills, apply only the criteria for the current node.');
+  });
+
   it('builds a focused prompt and validates schema-constrained output and trace identity', () => {
     const task = request();
     const prompt = buildFocusedTaskPrompt(task);

@@ -4,8 +4,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkflowPlan } from '@/src/domain/models';
 import type { NodeTaskExecutor } from '@/src/domain/runtime-engine';
+import { updateRunExecutionSettings } from '@/src/domain/run-execution-settings';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
 import { testAssignmentApproval } from './test-helpers';
+import { RuntimeUnavailableError } from '@/src/domain/runtime-unavailable';
 
 let directory = '';
 let adapters: Array<{ close(): Promise<void> }> = [];
@@ -99,6 +101,32 @@ async function userAndRepository() {
 }
 
 describe('Phase 7 Mastra control flow and PostgreSQL recovery', () => {
+  it('returns when the runtime disconnects and resumes without exhausting retries', async () => {
+    const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
+    const { user, repository } = await userAndRepository();
+    let online = false;
+    const execute = vi.fn(async (task: Parameters<NodeTaskExecutor['execute']>[0]) => {
+      if (!online) throw new RuntimeUnavailableError();
+      return task.node.id === 'route' ? { output: { choice: 'accept' }, selectedCondition: 'accept' } : { output: { result: 'Done' } };
+    });
+    const adapter = new LocalMastraAdapter({ executor: { execute }, store: repository, storageSchema: 'runtime_reconnect' });
+    adapters.push(adapter);
+    const source = graph('branch');
+    const compiled = await adapter.compile(user.id, source, assignmentFor(source), [], 'run_mastra-reconnect');
+    if (!compiled.run || !compiled.registration) throw new Error(compiled.errors.join(' '));
+    await adapter.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: compiled.run });
+    const waiting = await repository.read(user.id, compiled.run.id);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(waiting?.runtimeWaiting?.nodeId).toBe('route');
+    expect(waiting?.nodeRuns[0]).toMatchObject({ status: 'pending', attempt: 0 });
+    online = true;
+    await adapter.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: waiting! });
+    const completed = await repository.read(user.id, compiled.run.id);
+    expect(completed?.status).toBe('completed');
+    expect(completed?.runtimeWaiting).toBeUndefined();
+    expect(completed?.nodeRuns[0].attempt).toBe(1);
+  });
+
   it('preserves exact branch selection and retries through a Mastra loop', async () => {
     const { user, repository } = await userAndRepository();
     const source = graph('branch');
@@ -227,9 +255,15 @@ describe('Phase 7 Mastra control flow and PostgreSQL recovery', () => {
     await expect(second.resume(user.id, compiled.run.id, { nodeId: 'approve', approvalId: approval.id, keyword: 'MAYBE', actor: { id: user.id, name: user.name, role: user.role } })).rejects.toThrow('not configured');
     expect(await repository.read(user.id, compiled.run.id)).toMatchObject({ status: 'paused', mastra: { status: 'suspended' } });
 
+    const paused = await repository.read(user.id, compiled.run.id);
+    if (!paused) throw new Error('Suspended run was not persisted.');
+    await repository.upsert(user.id, updateRunExecutionSettings(paused, { modelSettings: { reasoningEffort: 'high', verbosity: 'low' }, harness: paused.compiledWorkflow.harness }, { id: user.id, name: user.name, role: user.role }, 0));
     const resumed = await second.resume(user.id, compiled.run.id, { nodeId: 'approve', approvalId: approval.id, keyword: 'ship', feedback: 'Reviewed.', actor: { id: user.id, name: user.name, role: user.role } }) as { status: string };
     expect(resumed.status).toBe('success');
     expect(await repository.read(user.id, compiled.run.id)).toMatchObject({ status: 'completed', mastra: { status: 'completed' } });
+    const completed = await repository.read(user.id, compiled.run.id);
+    expect(completed?.nodeRuns.find((node) => node.nodeId === 'prepare')?.executionSettings?.revision).toBe(0);
+    expect(completed?.nodeRuns.find((node) => node.nodeId === 'success')?.executionSettings).toMatchObject({ revision: 1, modelSettings: { reasoningEffort: 'high', verbosity: 'low' } });
     await expect(second.resume(user.id, compiled.run.id, { nodeId: 'approve', approvalId: approval.id, keyword: 'SHIP', actor: { id: user.id, name: user.name, role: user.role } })).rejects.toThrow('not waiting');
     await second.close();
   }, 60_000);

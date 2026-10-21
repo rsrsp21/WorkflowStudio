@@ -4,7 +4,8 @@ import { NextResponse } from 'next/server';
 import { createCodexPlanningAdapter } from '@/src/adapters/codex-app-server-adapter';
 import { CodexNodeExecutor } from '@/src/adapters/codex-node-executor';
 import { getRequestUser } from '@/src/auth/auth';
-import { SequentialRuntime } from '@/src/domain/runtime-engine';
+import { nextRunnableNode, resolveNodeInput, SequentialRuntime } from '@/src/domain/runtime-engine';
+import { appendRunEvent } from '@/src/domain/runtime';
 import { evaluateLifecycleTransition } from '@/src/domain/lifecycle-policy';
 import { isWithinWorkspaceRoot } from '@/src/domain/workspace-boundary';
 import { validateProjectWorkflow } from '@/src/domain/workspace';
@@ -13,6 +14,7 @@ import { RunRepository } from '@/src/storage/run-repository';
 import { createWorkspaceStores } from '@/src/storage/workspace-stores';
 import { requestFingerprint } from '@/src/server/request-fingerprint';
 import { shouldUsePairedRuntime } from '@/src/adapters/paired-runtime-adapter';
+import { getOnlineRuntimeConnection } from '@/src/storage/runtime-connection-repository';
 import { consumeRateLimit, rateLimitHeaders, rateLimitKey } from '@/src/server/rate-limit';
 import { acquireRunExecutionLock, releaseRunExecutionLock, renewRunExecutionLock } from '@/src/storage/run-execution-lock';
 
@@ -20,7 +22,7 @@ export const dynamic = 'force-dynamic';
 const dataDirectory = process.env.WORKFLOW_STUDIO_DATA_DIR ?? studioPaths().data;
 const runs = new RunRepository();
 const workflows = new WorkflowRepository();
-export const MAX_NODE_EXECUTION_MS = 15 * 60 * 1000;
+const MAX_NODE_EXECUTION_MS = 15 * 60 * 1000;
 
 async function requestBody(request: Request) {
   const raw = await request.text();
@@ -80,7 +82,30 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
       if ((latest.processedActionKeys ?? []).includes(idempotencyKey)) return NextResponse.json({ run: latest, idempotentReplay: true });
       await runs.upsert(user.id, { ...latest, processedActionKeys: [...(latest.processedActionKeys ?? []), idempotencyKey], updatedAt: new Date().toISOString() });
     }
+    const executionRun = await runs.read(user.id, runId);
+    if (!executionRun) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
+    if (executionRun.pendingInput) return NextResponse.json({ run: executionRun, transition: { kind: 'waiting-input' } });
+    const nextNode = nextRunnableNode(executionRun);
+    if (nextNode) {
+      const resolved = resolveNodeInput(executionRun, nextNode.id);
+      const missing = nextNode.inputKeys.filter((key) => !Object.hasOwn(resolved, key) || typeof resolved[key] === 'string' && !(resolved[key] as string).trim());
+      if (missing.length) {
+        executionRun.pendingInput = { nodeId: nextNode.id, keys: missing };
+        executionRun.updatedAt = new Date().toISOString();
+        appendRunEvent(executionRun, { type: 'node.input-requested', timestamp: executionRun.updatedAt, nodeId: nextNode.id, message: `${nextNode.name} needs user input before execution.`, data: { keys: missing } });
+        await runs.upsert(user.id, executionRun);
+        return NextResponse.json({ run: executionRun, transition: { kind: 'waiting-input' } });
+      }
+    }
     const codexExecutor = new CodexNodeExecutor(createCodexPlanningAdapter({ userId: user.id }), skills);
+    if (nextNode && nextNode.type !== 'approval' && shouldUsePairedRuntime() && !await getOnlineRuntimeConnection(user.id)) {
+      if (!executionRun.runtimeWaiting) {
+        executionRun.runtimeWaiting = { nodeId: nextNode.id, since: new Date().toISOString(), message: 'Waiting for the paired local runtime to reconnect.' };
+        appendRunEvent(executionRun, { type: 'node.runtime-waiting', timestamp: executionRun.runtimeWaiting.since, nodeId: nextNode.id, message: executionRun.runtimeWaiting.message });
+        await runs.upsert(user.id, executionRun);
+      }
+      return NextResponse.json({ run: executionRun, transition: { kind: 'waiting-runtime' } });
+    }
     const executor = {
       execute: async (task: Parameters<typeof codexExecutor.execute>[0]) => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,8 +119,6 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
         }
       }
     };
-    const executionRun = await runs.read(user.id, runId);
-    if (!executionRun) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
     if (executionRun.mastra) {
       const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
       const adapter = new LocalMastraAdapter({ executor, store: runs });
@@ -107,7 +130,7 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
       const updated = await runs.read(user.id, runId);
       if (!updated) throw new Error('Mastra execution completed without a durable run state.');
       const nodeRun = [...updated.nodeRuns].reverse().find((candidate) => candidate.status !== 'pending' && candidate.status !== 'skipped');
-      return NextResponse.json({ run: updated, transition: { kind: updated.status === 'paused' ? 'waiting-approval' : updated.status === 'completed' ? 'run-completed' : updated.status === 'failed' ? 'run-failed' : 'completed', nodeRun }, engine: 'mastra' });
+      return NextResponse.json({ run: updated, transition: { kind: updated.runtimeWaiting ? 'waiting-runtime' : updated.status === 'paused' ? 'waiting-approval' : updated.status === 'completed' ? 'run-completed' : updated.status === 'failed' ? 'run-failed' : 'completed', nodeRun }, engine: 'mastra' });
     }
     const transition = await new SequentialRuntime(runs).executeNext(user.id, runId, executor);
     return NextResponse.json({ run: transition.run, transition: { kind: transition.kind, nodeRun: transition.nodeRun }, engine: 'legacy' });

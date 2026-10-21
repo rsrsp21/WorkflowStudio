@@ -5,6 +5,7 @@ const path = require('node:path');
 const { fork } = require('node:child_process');
 const { createRequire } = require('node:module');
 const { serverOrigin, pairingCode, loginUrl } = require('./policy.cjs');
+const { superviseWorker } = require('./worker-supervisor.cjs');
 
 function createService() {
   const root = process.env.WORKFLOW_STUDIO_COMPANION_ROOT;
@@ -65,11 +66,7 @@ function createService() {
     const current = worker;
     if (!current) return;
     worker = undefined;
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => { current.kill(); resolve(); }, 5_000);
-      current.once('exit', () => { clearTimeout(timer); resolve(); });
-      if (current.connected) current.send({ type: 'stop' }); else current.kill();
-    });
+    await current.stop();
   }
   async function connect(server, code) {
     if (!state.signedIn) throw new Error('Sign in to Codex first.');
@@ -78,12 +75,19 @@ function createService() {
     await stopWorker(); cancelLogin();
     settings.server = origin; settings.autoConnect = true; save();
     publish({ status: 'connecting', server: origin, message: 'Connecting securely to your website…' });
-    const current = fork(/* turbopackIgnore: true */ path.join(root, 'worker.cjs'), [], { cwd: state.home, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
-    worker = current;
-    current.on('message', (message) => { if (worker === current && message.type === 'state') publish({ ...message.state, ...(message.state.status === 'online' ? { paired: true, message: 'Connected. Run workflows from your website.' } : {}) }); });
-    current.on('error', (error) => publish({ status: 'error', message: error.message }));
-    current.once('exit', () => { if (worker === current) { worker = undefined; if (state.status !== 'error') publish({ status: 'error', message: 'Runtime stopped. Reconnect or generate a new pairing code.' }); } });
-    current.send({ type: 'start', runtimeRoot, args: ['--home', state.home, '--server', origin, ...(validated ? ['--code', validated] : [])] });
+    let firstLaunch = true;
+    worker = superviseWorker({
+      stateDir: process.env.WORKFLOW_STUDIO_COMPANION_STATE_DIR,
+      onState: (value) => publish({ ...value, ...(value.status === 'online' ? { paired: true, message: 'Connected. Run workflows from your website.' } : {}) }),
+      spawnWorker: () => {
+        const current = fork(/* turbopackIgnore: true */ path.join(root, 'worker.cjs'), [], { cwd: state.home, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+        // A pairing code is one-use. Restarts load the saved connection instead.
+        const args = ['--home', state.home, '--server', origin, ...(firstLaunch && validated ? ['--code', validated] : [])];
+        firstLaunch = false;
+        current.send({ type: 'start', runtimeRoot, args });
+        return current;
+      }
+    });
     return state;
   }
   async function initialize() {
@@ -115,7 +119,7 @@ function createService() {
     cancelSignIn: () => { cancelLogin(); publish({ status: 'ready', message: 'Sign-in cancelled.' }); return state; },
     resume: () => connect(state.server),
     pause: async () => { settings.autoConnect = false; save(); await stopWorker(); publish({ status: 'paused', message: 'Runtime paused. Your pairing is saved.' }); return state; },
-    shutdown: async () => { cancelLogin(); await stopWorker(); },
+    shutdown: async () => { settings.autoConnect = false; save(); cancelLogin(); await stopWorker(); },
     fail: (error) => publish({ message: error.message })
   };
 }

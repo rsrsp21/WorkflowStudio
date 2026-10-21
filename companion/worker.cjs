@@ -12,6 +12,8 @@ process.on('message', async (data) => {
     if (stopping) return;
     await runtime.runRuntime(data.args, (state) => process.send?.({ type: 'state', state }));
   } catch (error) {
+    console.error(error.stack || error.message);
+    process.exitCode = 1;
     if (!stopping) process.send?.({ type: 'state', state: { status: 'error', message: error.message } });
-  } finally { process.exit(0); }
+  } finally { if (process.connected) process.disconnect(); }
 });

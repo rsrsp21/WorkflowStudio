@@ -49,6 +49,47 @@ function waitingApproval(userId: string, customOutcomes = false) {
 }
 
 describe('Phase 6 runtime approval API', () => {
+  it('revises execution settings at a gate with authorization, conflict checks, and future-step snapshots', async () => {
+    const { createSession, createUser, SESSION_COOKIE } = await import('@/src/auth/auth');
+    const user = await createUser({ name: 'Execution settings owner', email: 'settings-owner@example.com', password: 'password-123', role: 'builder' });
+    if (!user) throw new Error('User setup failed.');
+    const session = await createSession(user.id);
+    const { RunRepository } = await import('@/src/storage/run-repository');
+    const repository = new RunRepository();
+    const waiting = waitingApproval(user.id);
+    await repository.upsert(user.id, waiting);
+    const route = await import('@/src/app/api/runs/[runId]/settings/route');
+    const context = { params: Promise.resolve({ runId: waiting.id }) };
+    const headers = { 'content-type': 'application/json', cookie: `${SESSION_COOKIE}=${session.token}` };
+    const payload = { expectedRevision: 0, approvalId: waiting.approvalRecords[0].id, modelSettings: { reasoningEffort: 'high', verbosity: 'low' }, harness: { sandboxMode: 'workspace', maxRetries: 2, maxLoopIterations: 4 }, confirmWorkspaceWrite: true };
+    const send = (body: unknown, authenticated = true) => route.PATCH(new Request('http://localhost/api/runs/id/settings', { method: 'PATCH', headers: authenticated ? headers : { 'content-type': 'application/json' }, body: JSON.stringify(body) }), context);
+    expect((await send(payload, false)).status).toBe(401);
+    vi.stubEnv('WORKFLOW_STUDIO_ENFORCE_ROLE_GATES', 'true');
+    expect((await send(payload)).status).toBe(403);
+    vi.stubEnv('WORKFLOW_STUDIO_ENFORCE_ROLE_GATES', 'false');
+    expect((await send({ ...payload, modelSettings: { temperature: 0.2 } })).status).toBe(400);
+    expect((await send({ ...payload, harness: { allowedWorkspacePaths: ['C:\\outside'] } })).status).toBe(400);
+    expect((await send({ ...payload, confirmWorkspaceWrite: false })).status).toBe(409);
+    expect((await send({ ...payload, approvalId: 'stale-gate' })).status).toBe(409);
+    const response = await send(payload);
+    expect(response.status).toBe(200);
+    const updated = (await response.json()).run;
+    expect(updated.executionConfiguration).toMatchObject({ revision: 1, modelSettings: { reasoningEffort: 'high', verbosity: 'low' }, harness: { sandboxMode: 'workspace' }, updatedBy: { id: user.id } });
+    expect(updated.compiledWorkflow).toEqual(waiting.compiledWorkflow);
+    expect(updated.nodeRuns.find((node: { nodeId: string }) => node.nodeId === 'prepare').executionSettings).toEqual(waiting.nodeRuns.find((node) => node.nodeId === 'prepare')?.executionSettings);
+    expect(updated.events.at(-1).type).toBe('run.settings-updated');
+    expect((await send(payload)).status).toBe(409);
+    const { decideRuntimeApproval, resumeRuntimeApproval, failNode } = await import('@/src/domain/runtime-engine');
+    const resumed = resumeRuntimeApproval(decideRuntimeApproval(updated, 'approve', 'approved', user), 'approve', user);
+    const next = startNextNode(resumed);
+    expect(next.task).toMatchObject({ node: { modelSettings: { reasoningEffort: 'high', verbosity: 'low', reasoningSource: 'run' } }, harness: { sandboxMode: 'workspace', maxRetries: 2 } });
+    expect(failNode(next.run, 'success', 'Temporary error').kind).toBe('retried');
+    const finished = completeNode(next.run, 'success', { accepted: 'done' }, '', undefined, { artifacts: [{ path: path.join(waiting.rootPath, 'report.md'), rootPath: waiting.rootPath, description: 'Result', sandboxMode: 'workspace', writeAllowed: true }] });
+    expect(finished.run.artifacts[0]).toMatchObject({ sandboxMode: 'workspace', writeAllowed: true });
+    await repository.upsert(user.id, next.run);
+    expect((await send({ ...payload, expectedRevision: 1 })).status).toBe(409);
+  });
+
   it('persists the authenticated decision actor and requires a separate resume action', async () => {
     const { createSession, createUser, SESSION_COOKIE } = await import('@/src/auth/auth');
     const user = await createUser({ name: 'Runtime reviewer', email: 'phase6-reviewer@example.com', password: 'password-123', role: 'reviewer', position: 'Quality Lead' });

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { RuntimeUnavailableError } from '@/src/domain/runtime-unavailable';
 import type { CodexAdapter, CodexEvent, CodexFocusedTaskRequest } from './codex-adapter';
 import { buildPlanningPrompt, parsePlanningMessage } from './codex-cli-adapter';
 import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
@@ -6,9 +7,10 @@ import focusedTaskResponseSchema from './focused-task-response.schema.json';
 import planningResponseSchema from './planning-response.schema.json';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
 import type { RuntimeJobKind } from '@/src/domain/runtime-connection';
+import { companionSupportsVerbosity } from '@/src/domain/runtime-connection';
 import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary';
 import {
-  cancelRuntimeJob, enqueueRuntimeJob, getOnlineRuntimeConnection, getRuntimeJob, listRuntimeJobEvents
+  cancelRuntimeJob, enqueueRuntimeJob, getOnlineRuntimeConnection, getRuntimeJob, listRuntimeJobEvents, listRuntimeConnections
 } from '@/src/storage/runtime-connection-repository';
 import { subscribeRuntimeJobUpdates } from '@/src/server/runtime-job-events';
 
@@ -56,11 +58,13 @@ async function waitForRuntimeJob(
     if (!job) throw new PairedRuntimeJobError('JOB_DISAPPEARED', 'Paired runtime job disappeared before completion.', jobId);
     if (job.status === 'completed') return { ...((job.result ?? {}) as RuntimeResult), runtimeJobId: job.id, runtimeConnectionId: job.connectionId };
     if (job.status === 'failed' || job.status === 'cancelled') throw new PairedRuntimeJobError('JOB_FAILED', job.error || `Paired runtime job ${job.status}.`, jobId);
+    const connection = (await listRuntimeConnections(userId)).find((candidate) => candidate.id === job.connectionId);
+    if (!connection || connection.status !== 'online') throw new RuntimeUnavailableError();
     const remaining = timeoutMs - (Date.now() - startedAt);
     if (remaining <= 0) break;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const nextUpdate = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, notificationsAvailable ? remaining : Math.min(remaining, 25));
+      timer = setTimeout(resolve, notificationsAvailable ? Math.min(remaining, 5000) : Math.min(remaining, 25));
       wake = () => { if (timer) clearTimeout(timer); resolve(); };
     });
     if (!notified) await nextUpdate;
@@ -78,10 +82,11 @@ export async function dispatchPairedRuntimeJob<TResult = RuntimeResult>(
   userId: string,
   kind: RuntimeJobKind,
   payload: unknown,
-  options: { timeoutMs?: number; onEvent?: (event: CodexEvent) => void; modelSettings?: { model: string; reasoningEffort: string } } = {}
+  options: { timeoutMs?: number; onEvent?: (event: CodexEvent) => void; modelSettings?: { model: string; reasoningEffort: string; verbosity?: 'low' | 'medium' | 'high' } } = {}
 ): Promise<TResult> {
   const connection = await getOnlineRuntimeConnection(userId);
-  if (!connection) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', 'Connect an online local runtime signed in with your Codex account.');
+  if (!connection) throw new RuntimeUnavailableError();
+  if (options.modelSettings?.verbosity && !companionSupportsVerbosity(connection.companionVersion)) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', 'Update and restart the companion to version 0.1.1 or later to apply output verbosity.');
   if (options.modelSettings && connection.supportedModels?.length && !connection.supportedModels.includes(options.modelSettings.model)) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', `The connected companion does not support the selected model: ${options.modelSettings.model}.`);
   if (options.modelSettings && connection.supportedReasoningEfforts?.length && !connection.supportedReasoningEfforts.includes(options.modelSettings.reasoningEffort)) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', `The connected companion does not support the selected reasoning effort: ${options.modelSettings.reasoningEffort}.`);
   const job = await enqueueRuntimeJob(userId, connection.id, kind, payload);
@@ -139,7 +144,7 @@ export class PairedCodexRuntimeAdapter implements CodexAdapter {
         workflow_studio_attempt: String(request.attempt ?? 1),
         workflow_studio_iteration: String(request.iteration ?? 0)
       }
-    }, { timeoutMs: Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000) });
+    }, { timeoutMs: Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000), modelSettings: request.modelSettings });
     if (typeof result.raw !== 'string') throw new Error('The paired runtime completed without a focused-task result.');
     return {
       ...parseFocusedTaskMessage(result.raw, request, typeof result.providerThreadId === 'string' ? result.providerThreadId : undefined),

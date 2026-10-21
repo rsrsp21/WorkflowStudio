@@ -1,5 +1,13 @@
 # Workflow Studio local runtime companion
 
+## Connection recovery
+
+The companion sends a heartbeat every 15 seconds independently of active work and idle job notifications. It reconciles the durable queue at least every 20 seconds, and expired job leases are reclaimed using a new lease token; stale workers cannot complete a reclaimed job.
+
+Unexpected worker exits are logged to `runtime.log` in the companion state folder (by default `<user home>/WorkflowStudio/runtime/companion`). The log rotates at 1 MiB. Worker errors and exit codes are retained; bearer credentials are redacted. The launcher restarts the worker with delays from 1 to 30 seconds using the saved pairing. Pause, shutdown, revoked authorization, and incompatible versions do not trigger automatic restarts.
+
+When a paired runtime goes offline, execution remains pending without consuming node retries. Queued or leased jobs retain their execution identity, so reconnecting waits for the existing job instead of enqueueing a duplicate. The live run page rechecks availability every 15 seconds and continues when the runtime reconnects; keep the page open for automatic continuation, or reopen it to continue later. Human approvals and missing-input gates still require their normal decisions. Completed results are retried after temporary upload failures without rerunning the local task.
+
 ## What it is
 
 The local runtime companion is a small Node.js process that runs on each user's computer. It connects a deployed Workflow Studio account to that user's locally authenticated Codex runtime and approved project folders.
@@ -101,6 +109,14 @@ Leave `CODEX_RUNTIME_MODE` unset or set it to `local` in `.env`:
 ```env
 CODEX_RUNTIME_MODE=local
 ```
+
+## Execution settings
+
+Execution model settings are separate from the model used to create a workflow. Configure model, reasoning effort, and output verbosity on the workflow graph or individual agent steps. Before starting a compiled run, use **Edit execution settings** on the run page. At an undecided human approval gate, the same editor can update the model and harness for future steps, including revision attempts. Save or discard changes before deciding the gate. The project root remains fixed; enabling workspace writes or disabling destructive-action approval requires explicit confirmation.
+
+Changes are recorded as numbered execution settings revisions in the run journal. Each executing step records its effective model and harness, while the original compiled graph and earlier results remain unchanged. An override selected on the run replaces that setting for subsequent steps; leaving it unset preserves each step's approved setting. Harness edits apply retries, loop limits, tools, sandbox, and approval policy to future execution.
+
+Output verbosity requires companion version **0.1.1** or later. Restart a source-based companion after updating the checkout, or rebuild the companion package. The pinned Codex runtime supports `model_verbosity`, but does not expose temperature or top-p. These sampling controls are shown as unavailable, and unsupported settings submitted through workflow/run APIs are rejected rather than silently ignored.
 
 ## Test the paired architecture locally
 

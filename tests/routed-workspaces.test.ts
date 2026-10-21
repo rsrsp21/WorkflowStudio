@@ -47,6 +47,15 @@ describe('routed graph and skill workspaces', () => {
     expect(assignment).toContain('I confirm this assignment may write inside the selected project root.');
   });
 
+  it('offers workflow-scoped review and bulk skill enabling without visiting the skill directory', async () => {
+    const graph = await source('src/components/workflow-graph-page.tsx');
+    expect(graph).toContain('Review and enable all');
+    expect(graph).toContain('workflow.nodes.flatMap((node) => node.skillIds)');
+    expect(graph).toContain("action: 'publish'");
+    expect(graph).toContain('selectedSkillIds');
+    expect(graph).toContain('expectedConfigurationVersion');
+  });
+
   it('routes app back actions and logos to the studio instead of the landing page', async () => {
     const [shell, dashboard, graph, skills, landing] = await Promise.all([
       source('src/components/studio-page-shell.tsx'),

@@ -3,11 +3,12 @@ import { Mastra } from '@mastra/core/mastra';
 import { createStep, createWorkflow, type AnyWorkflow } from '@mastra/core/workflows';
 import type { PostgresStore } from '@mastra/pg';
 import { z } from 'zod';
+import { isRuntimeUnavailable } from '@/src/domain/runtime-unavailable';
 import { postgresConfig } from '@/scripts/postgres-config.cjs';
 import type { WorkflowPlan, WorkflowValueType } from '@/src/domain/models';
 import { compileWorkflowRun, type ApprovedAdaptationReference, type CompilationResult, type CompiledWorkflow, type WorkflowRun } from '@/src/domain/runtime';
 import {
-  cancelWorkflowRun, completeNode, decideRuntimeApproval, decideRuntimeApprovalByKeyword, failNode, recoverInterruptedRun, resumeRuntimeApproval, startNextNode,
+  cancelWorkflowRun, completeNode, decideRuntimeApproval, decideRuntimeApprovalByKeyword, failNode, waitForRuntime, recoverInterruptedRun, resumeRuntimeApproval, startNextNode,
   type NodeTaskExecutor, type RunStateStore, type RuntimeApprovalActor
 } from '@/src/domain/runtime-engine';
 import { RunRepository } from '@/src/storage/run-repository';
@@ -260,13 +261,16 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
       }
       if (transition.kind !== 'started' || !transition.task || !transition.nodeRun) throw new Error(`Mastra cannot advance transition ${transition.kind}.`);
       if (!executor) throw new MastraCapabilityError('start', 'P7-T03');
+      await store.upsert(userId, correlated(run, registration, 'running', activeNodeId));
       try {
         const result = await executor.execute(transition.task);
         run = completeNode(run, transition.nodeRun.nodeId, result.output, result.selectedCondition, undefined, result).run;
       } catch (error) {
         const durable = await store.read(userId, run.id);
         if (durable?.status === 'cancelled') return { userId, run: durable };
-        run = failNode(run, transition.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.').run;
+        run = isRuntimeUnavailable(error)
+          ? waitForRuntime(durable ?? run, transition.nodeRun.nodeId, (error as Error).message).run
+          : failNode(durable ?? run, transition.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.').run;
       }
       const status = terminalStatus(run) ? (run.status === 'completed' ? 'completed' : 'failed') : 'running';
       const saved = correlated(run, registration, status, activeNodeId);
@@ -277,7 +281,7 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
   return createWorkflow({
     id: registration.registrationKey, description: `Workflow Studio runtime ${registration.definitionId}`,
     metadata: { workflowStudio: registration }, inputSchema: envelopeSchema, outputSchema: envelopeSchema
-  }).dountil(runner, async ({ inputData }) => terminalStatus(inputData.run)).commit();
+  }).dountil(runner, async ({ inputData }) => terminalStatus(inputData.run) || Boolean(inputData.run.runtimeWaiting)).commit();
 }
 
 export class LocalMastraAdapter implements MastraAdapter {

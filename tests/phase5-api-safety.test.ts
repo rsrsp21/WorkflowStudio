@@ -96,6 +96,7 @@ describe('Phase 5 API safety and concurrency controls', () => {
     const assignmentPayload = {
       projectId: project.id,
       workflowId: plan.id,
+      inputOverrides: { project: rootPath },
       permissions: { sandboxMode: 'workspace', allowedWorkspacePaths: [rootPath], requireApprovalForDestructiveActions: true },
       idempotencyKey: 'create-assignment-once'
     };

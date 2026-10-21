@@ -125,7 +125,6 @@ export async function POST(request: Request) {
   if (!sourcePlan) return NextResponse.json({ errors: ['The reusable workflow graph was not found.'] }, { status: 404 });
   const lifecycle = evaluateLifecycleTransition({ action: 'create-assignment', workflow: sourcePlan, skills: currentCatalog.skills });
   if (!lifecycle.allowed) return NextResponse.json({ errors: lifecycle.errors }, { status: 400 });
-  const requiredInputs = sourcePlan ? workflowExternalInputKeys(sourcePlan) : workflow.requiredInputs;
   const selectedSkills = (body.selectedSkillIds ?? []).flatMap((id) => {
     const skill = currentCatalog.skills.find((candidate) => candidate.id === id && candidate.status === 'published');
     return skill ? [skill] : [];
@@ -138,10 +137,7 @@ export async function POST(request: Request) {
     project,
     workflow,
     selectedSkills,
-    inputOverrides: {
-      ...Object.fromEntries(requiredInputs.map((key) => [key, project.rootPath])),
-      ...(body.inputOverrides ?? {})
-    },
+    inputOverrides: { ...(body.inputOverrides ?? {}) },
     permissions: { ...body.permissions, allowedWorkspacePaths: body.permissions?.allowedWorkspacePaths ?? [project.rootPath] },
     idempotencyKey,
     idempotencyFingerprint: idempotencyKey ? idempotencyFingerprint : undefined

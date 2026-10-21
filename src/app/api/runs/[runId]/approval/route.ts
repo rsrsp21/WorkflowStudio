@@ -9,6 +9,7 @@ import { appendAuditEvent } from '@/src/storage/audit-repository';
 import { createWorkspaceStores } from '@/src/storage/workspace-stores';
 import { studioPaths } from '@/scripts/studio-home.cjs';
 import { canPerformGovernedAction } from '@/src/domain/authorization';
+import { acquireRunExecutionLock, releaseRunExecutionLock, renewRunExecutionLock } from '@/src/storage/run-execution-lock';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,7 +26,7 @@ async function requestBody(request: Request) {
   }
 }
 
-export async function POST(request: Request, context: { params: Promise<{ runId: string }> }) {
+async function handleApproval(request: Request, context: { params: Promise<{ runId: string }> }) {
   const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
   if (!canPerformGovernedAction(user, 'decide-workflow-gate')) return NextResponse.json({ errors: ['Reviewer or administrator role is required to decide a workflow gate.'] }, { status: 403 });
@@ -89,4 +90,16 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Approval action could not be completed.' }, { status: 409 });
   }
+}
+
+export async function POST(request: Request, context: { params: Promise<{ runId: string }> }) {
+  const user = await getRequestUser(request);
+  if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  const { runId } = await context.params;
+  const lock = await acquireRunExecutionLock(user.id, runId);
+  if (!lock) return NextResponse.json({ errors: ['The run is advancing. Wait for the current operation to finish.'] }, { status: 409 });
+  const renewal = setInterval(() => { void renewRunExecutionLock(user.id, runId, lock).catch(() => undefined); }, 60_000);
+  renewal.unref?.();
+  try { return await handleApproval(request, context); }
+  finally { clearInterval(renewal); await releaseRunExecutionLock(user.id, runId, lock); }
 }

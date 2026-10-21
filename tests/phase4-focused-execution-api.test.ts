@@ -36,7 +36,7 @@ describe('Phase 4 focused execution API', () => {
     plan.status = 'approved';
     const project = createProject({ id: 'focused-project', name: 'Focused project', rootPath: directory, workspaceKind: 'repository' });
     const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
-    const assignment = createProjectWorkflow({ id: 'focused-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: { project: directory }, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory], requireApprovalForDestructiveActions: true } });
+    const assignment = createProjectWorkflow({ id: 'focused-assignment', project, workflow, status: 'ready', approval: testAssignmentApproval(workflow.version), graphOverride: plan, inputOverrides: {}, permissions: { sandboxMode: 'read-only', allowedWorkspacePaths: [directory], requireApprovalForDestructiveActions: true } });
     const compiled = compileWorkflowRun(user.id, plan, assignment, []);
     if (!compiled.run) throw new Error(compiled.errors.join(' '));
     const { RunRepository } = await import('@/src/storage/run-repository');
@@ -58,6 +58,15 @@ describe('Phase 4 focused execution API', () => {
     }) }));
     const route = await import('@/src/app/api/runs/[runId]/execute/route');
     const executeHeaders = { 'content-type': 'application/json', cookie: `workflow_studio_session=${session.token}` };
+    const waitingResponse = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'request-node-input' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    expect(waitingResponse.status).toBe(200);
+    expect(await waitingResponse.json()).toMatchObject({ transition: { kind: 'waiting-input' }, run: { pendingInput: { nodeId: plan.nodes[0].id, keys: ['project'] } } });
+    expect(requests).toHaveLength(0);
+    const inputRoute = await import('@/src/app/api/runs/[runId]/inputs/route');
+    const emptyInputResponse = await inputRoute.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/inputs`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ nodeId: plan.nodes[0].id, values: { project: '' } }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    expect(emptyInputResponse.status).toBe(400);
+    const inputResponse = await inputRoute.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/inputs`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ nodeId: plan.nodes[0].id, values: { project: directory } }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
+    expect(inputResponse.status).toBe(200);
     const response = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'execute-node-once' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
     const body = await response.json();
 
@@ -65,11 +74,12 @@ describe('Phase 4 focused execution API', () => {
     expect(body.transition).toMatchObject({ kind: 'branched', nodeRun: { nodeId: plan.nodes[0].id, status: 'completed', attempt: 1 } });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ runId: compiled.run.id, taskId: `${compiled.run.id}:${plan.nodes[0].id}`, sourcePlanId: plan.id, workflowId: plan.id, assignmentId: assignment.id, projectId: project.id, nodeId: plan.nodes[0].id, prompt: plan.nodes[0].prompt, workspacePath: directory, harness: { sandboxMode: 'read-only' } });
+    expect(requests[0].input).toEqual({ project: directory });
     expect(JSON.stringify(requests[0])).not.toContain(plan.planningPrompt);
     const persisted = await new RunRepository().read(user.id, compiled.run.id);
     expect(persisted?.nodeRuns[0]).toMatchObject({ status: 'completed', output: { result: { accepted: true } }, summary: 'Focused node completed.', providerThreadId: 'thread-focused-api', artifactIds: [`${compiled.run.id}:artifact:1`] });
     expect(persisted?.artifacts[0]).toMatchObject({ nodeId: plan.nodes[0].id, path: path.join(directory, 'focused-result.json'), rootPath: directory, writeAllowed: false });
-    expect(persisted?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.started', 'node.completed', 'route.selected']);
+    expect(persisted?.events.map((event) => event.type)).toEqual(['run.compiled', 'node.input-requested', 'node.input-provided', 'node.started', 'node.completed', 'route.selected']);
 
     const replayResponse = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'execute-node-once' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
     expect(replayResponse.status).toBe(200);

@@ -39,7 +39,7 @@ describe('Phase 7 Mastra companion bridge', () => {
     const pairing = await runtimeRepository.createRuntimePairing(user.id);
     const claimed = await runtimeRepository.claimRuntimePairing({ code: pairing.pairingCode, hostname: 'OWNER-PC', allowedRoots: [directory] });
     if (!claimed) throw new Error('Could not pair runtime.');
-    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { authMode: 'chatgpt', codexAccountLabel: user.email });
+    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { authMode: 'chatgpt', codexAccountLabel: user.email, companionVersion: '0.1.1' });
 
     const skill = createSkill({
       id: 'selected-review-skill', name: 'Selected review skill', description: 'Review one document.', instructions: 'Use only the approved evidence.',
@@ -48,6 +48,7 @@ describe('Phase 7 Mastra companion bridge', () => {
     const plan: WorkflowPlan = {
       id: 'companion-workflow', schemaVersion: 1, version: 1, name: 'Companion workflow', description: 'Execute one scoped node.',
       planningPrompt: 'This planning prompt must not be sent.', workspacePath: directory, constraints: [], openQuestions: [], completionCriteria: ['Result exists.'],
+      modelSettings: { verbosity: 'low' },
       nodes: [
         { id: 'review', name: 'Review', type: 'codex', prompt: 'Review the approved project.', skillIds: [skill.id], inputKeys: ['project'], outputKeys: ['result'], outputSchemas: { result: 'string' }, retryLimit: 0, requiresApproval: false },
         { id: 'success', name: 'Success', type: 'success', prompt: 'Record success.', skillIds: [], inputKeys: ['result'], outputKeys: ['final'], outputSchemas: { final: 'string' }, retryLimit: 0, requiresApproval: false },
@@ -60,12 +61,12 @@ describe('Phase 7 Mastra companion bridge', () => {
     const workflow = createWorkflow({ id: plan.id, name: plan.name, domain: 'Testing', status: 'published' });
     const assignment = createProjectWorkflow({
       id: 'companion-assignment', project, workflow, status: 'ready', graphOverride: plan, approval: testAssignmentApproval(workflow.version),
-      inputOverrides: { project: directory }, selectedSkills: [skill],
+      inputOverrides: {}, selectedSkills: [skill],
       permissions: { sandboxMode: 'read-only', allowedTools: ['read-file'], allowedWorkspacePaths: [directory], requireApprovalForDestructiveActions: true }
     });
 
     const { RunRepository } = await import('@/src/storage/run-repository');
-    const { CodexNodeExecutor } = await import('@/src/adapters/codex-node-executor');
+    const { CodexNodeExecutor, buildCodexFocusedTaskRequest } = await import('@/src/adapters/codex-node-executor');
     const { PairedCodexRuntimeAdapter } = await import('@/src/adapters/paired-runtime-adapter');
     const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
     const runs = new RunRepository();
@@ -75,6 +76,14 @@ describe('Phase 7 Mastra companion bridge', () => {
     });
     const compiled = await adapter.compile(user.id, plan, assignment, [skill], 'run_mastra-companion');
     if (!compiled.run || !compiled.registration) throw new Error(compiled.errors.join(' '));
+    compiled.run.runtimeInputs = { project: directory };
+
+    const { startNextNode } = await import('@/src/domain/runtime-engine');
+    const focused = startNextNode(compiled.run).task;
+    if (!focused) throw new Error('Focused task was not created.');
+    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { companionVersion: '0.1.0' });
+    await expect(new PairedCodexRuntimeAdapter(user.id).runFocusedTask(buildCodexFocusedTaskRequest(focused, [skill]))).rejects.toThrow('0.1.1');
+    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { companionVersion: '0.1.1' });
 
     const execution = adapter.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: compiled.run });
     let leased = await runtimeRepository.leaseNextRuntimeJob(claimed.connection.id);
@@ -83,13 +92,17 @@ describe('Phase 7 Mastra companion bridge', () => {
       leased = await runtimeRepository.leaseNextRuntimeJob(claimed.connection.id);
     }
     if (!leased?.leaseId) throw new Error('Mastra did not dispatch a companion job.');
+    const activeRun = await runs.read(user.id, compiled.run.id);
+    expect(activeRun?.nodeRuns.find((node) => node.nodeId === plan.nodes[0].id)?.status).toBe('running');
     expect(leased).toMatchObject({ userId: user.id, connectionId: claimed.connection.id, kind: 'focused-task', status: 'leased' });
     expect(leased.payload).toMatchObject({
       cwd: directory, permission: 'read-only', sandbox: 'read-only', requireRuntimeApprovals: true, allowedTools: ['read-file'], serviceName: 'workflow_studio_execution',
+      modelSettings: { verbosity: 'low' },
       metadata: { workflow_studio_run_id: compiled.run.id, workflow_studio_task_id: `${compiled.run.id}:review`, workflow_studio_node_id: 'review' }
     });
     const prompt = String((leased.payload as { prompt?: unknown }).prompt ?? '');
     expect(prompt).toContain('Use only the approved evidence.');
+    expect(prompt).toContain(`"project": "${directory.replaceAll('\\', '\\\\')}"`);
     expect(prompt).toContain('"allowedTools": [');
     expect(prompt).not.toContain(plan.planningPrompt);
 

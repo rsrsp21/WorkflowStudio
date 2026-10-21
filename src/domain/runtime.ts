@@ -1,5 +1,5 @@
 import { boundedLoopBackEdgeKeys, validateWorkflowGraph, type ApprovalOutcomeAction, type HarnessPolicy, type NodeType, type WorkflowApprovalOption, type WorkflowCompletionContract, type WorkflowEdge, type WorkflowPlan, type WorkflowValueType } from './models';
-import { resolveModelSettings, type ModelSettings, type ResolvedModelSettings } from './model-settings';
+import { resolveModelSettings, validModelSettings, type ModelSettings, type ResolvedModelSettings } from './model-settings';
 import type { ProjectWorkflow, Skill, SkillVersionReference } from './workspace';
 import { assertRuntimeWorkspaceBoundary, canonicalWorkspacePath, isWithinWorkspaceRoot } from './workspace-boundary';
 import { WORKFLOW_RUNTIME_VERSION, type WorkflowRuntimeEngine } from './runtime-rollout';
@@ -13,9 +13,13 @@ export type RuntimeFailureKind = 'validation' | 'tool' | 'human-rejection' | 'mi
 export type EdgeRunStatus = 'pending' | 'selected' | 'rejected';
 export type RuntimeApprovalDecision = 'approved' | 'rejected' | 'revision-requested';
 export type RunEventType =
+  | 'node.runtime-waiting'
   | 'run.compiled'
+  | 'run.settings-updated'
   | 'node.started'
   | 'node.waiting-approval'
+  | 'node.input-requested'
+  | 'node.input-provided'
   | 'node.completed'
   | 'node.retry-scheduled'
   | 'node.failed'
@@ -193,6 +197,7 @@ export interface NodeRun {
   error?: string;
   failureKind?: RuntimeFailureKind;
   approvalGranted?: boolean;
+  executionSettings?: { revision: number; modelSettings: ResolvedModelSettings; harness: HarnessPolicy };
 }
 
 export interface RuntimeApprovalRecord {
@@ -267,6 +272,7 @@ export interface RunEvent {
 }
 
 export interface WorkflowRun {
+  runtimeWaiting?: { nodeId: string; since: string; message: string };
   id: string;
   schemaVersion: number;
   userId: string;
@@ -279,6 +285,9 @@ export interface WorkflowRun {
   rootPath: string;
   status: WorkflowRunStatus;
   compiledWorkflow: CompiledWorkflow;
+  runtimeInputs?: Record<string, string>;
+  pendingInput?: { nodeId: string; keys: string[] };
+  executionConfiguration?: { revision: number; modelSettings: ModelSettings; harness: HarnessPolicy; updatedAt: string; updatedBy: { id: string; name: string; role: string } };
   nodeRuns: NodeRun[];
   edgeRuns: EdgeRun[];
   loopIterations: Record<string, number>;
@@ -366,6 +375,7 @@ export function hydrateWorkflowRun(value: WorkflowRun): WorkflowRun {
   run.edgeRuns ??= run.compiledWorkflow.edges.map((edge, edgeIndex) => ({ edgeIndex, from: edge.from, to: edge.to, condition: edge.condition?.trim() ?? '', status: 'pending', traversalCount: 0 }));
   run.loopIterations ??= {};
   run.compiledWorkflow.assignmentInputs ??= {};
+  run.runtimeInputs ??= {};
   run.compiledWorkflow.assignmentConfigurationVersion ??= run.assignmentConfigurationVersion ?? 1;
   run.assignmentConfigurationVersion ??= run.compiledWorkflow.assignmentConfigurationVersion;
   run.compiledWorkflow.completionContract ??= { requiredOutputKeys: [], requiredArtifacts: [] };
@@ -524,11 +534,20 @@ export function validateWorkflowRun(value: WorkflowRun): string[] {
   if (value.compiledWorkflow.nodes.length !== value.nodeRuns.length) errors.push('Every compiled node requires a node-run record.');
   if (value.compiledWorkflow.nodes.some((node) => !Array.isArray(node.skillSnapshots) || node.skillSnapshots.some((skill) => !skill.id || !Number.isInteger(skill.version) || !skill.instructions || skill.integrity !== stableIntegrity(`${skill.id}:${skill.version}:${skill.instructions}`)))) errors.push('Compiled skill snapshots are invalid.');
   if (!value.compiledWorkflow.assignmentInputs || typeof value.compiledWorkflow.assignmentInputs !== 'object' || Array.isArray(value.compiledWorkflow.assignmentInputs)) errors.push('Compiled assignment inputs are invalid.');
+  if (value.runtimeInputs !== undefined && (typeof value.runtimeInputs !== 'object' || Array.isArray(value.runtimeInputs) || Object.keys(value.runtimeInputs).length > 200 || Object.values(value.runtimeInputs).some((item) => typeof item !== 'string' || item.length > 10_000))) errors.push('Runtime user inputs are invalid.');
+  if (value.pendingInput && (!compiledIds.has(value.pendingInput.nodeId) || !Array.isArray(value.pendingInput.keys) || value.pendingInput.keys.length === 0 || value.pendingInput.keys.some((key) => typeof key !== 'string' || !key.trim()))) errors.push('Pending user input request is invalid.');
   if (value.compiledWorkflow.edges.length !== value.edgeRuns.length) errors.push('Every compiled edge requires an edge-run record.');
   if (value.compiledWorkflow.maxLoopIterations < 1) errors.push('Compiled loop limit must be positive.');
   if (!value.compiledWorkflow.completionContract || !Array.isArray(value.compiledWorkflow.completionContract.requiredOutputKeys) || !Array.isArray(value.compiledWorkflow.completionContract.requiredArtifacts)) errors.push('Compiled completion contract is invalid.');
   if (!Array.isArray(value.compiledWorkflow.approvedAdaptations) || value.compiledWorkflow.approvedAdaptations.some((item) => !item.id || !['project', 'user'].includes(item.scope) || item.workflowId !== value.workflowId || (item.scope === 'project' && item.projectId !== value.projectId) || !compiledIds.has(item.nodeId) || !item.sourceRunId || !item.summary || !item.approvedAt)) errors.push('Compiled approved adaptations are invalid.');
-  if (value.compiledWorkflow.nodes.some((node) => !node.modelSettings?.model || !node.modelSettings.reasoningEffort)) errors.push('Every executable node requires resolved model settings.');
+  if (value.compiledWorkflow.nodes.some((node) => !node.modelSettings?.model || !node.modelSettings.reasoningEffort || !validModelSettings(node.modelSettings))) errors.push('Every executable node requires valid resolved model settings.');
+  if (value.executionConfiguration) {
+    const configuration = value.executionConfiguration;
+    if (!Number.isInteger(configuration.revision) || configuration.revision < 1 || !configuration.updatedBy?.id || !configuration.updatedBy.name || !configuration.updatedBy.role || !configuration.updatedAt || !validModelSettings(configuration.modelSettings)) errors.push('Runtime execution configuration is invalid.');
+    const harness = configuration.harness;
+    if (!harness || !Number.isInteger(harness.maxRetries) || harness.maxRetries < 0 || harness.maxRetries > 10 || !Number.isInteger(harness.maxLoopIterations) || harness.maxLoopIterations < 1 || harness.maxLoopIterations > 100 || harness.maxConcurrentNodes !== 1 || !Array.isArray(harness.allowedTools) || harness.allowedTools.some((tool) => typeof tool !== 'string' || !tool.trim()) || typeof harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('Runtime execution harness is invalid.');
+    try { assertRuntimeWorkspaceBoundary(value.rootPath, configuration.harness); } catch { errors.push('Runtime harness workspace boundary is invalid.'); }
+  }
   if (!value.compiledWorkflow.harnessV2 || value.compiledWorkflow.harnessV2.schemaVersion !== 2 || value.compiledWorkflow.harnessV2.governanceAndSecurity.ownerUserId !== value.userId || value.compiledWorkflow.harnessV2.observability.correlation.runId !== value.id) errors.push('Compiled six-layer harness contract is invalid.');
   if (value.mastra && (
     value.mastra.schemaVersion !== 1
@@ -550,7 +569,7 @@ export function validateWorkflowRun(value: WorkflowRun): string[] {
   if (value.nodeRuns.some((node) => !Array.isArray(node.artifactIds))) errors.push('Node artifact references are invalid.');
   if (value.nodeRuns.some((node) => node.failureKind !== undefined && !['validation', 'tool', 'human-rejection', 'missing-context', 'blocked-action'].includes(node.failureKind))) errors.push('Node failure classification is invalid.');
   if (value.edgeRuns.some((edge) => !['pending', 'selected', 'rejected'].includes(edge.status) || !Number.isInteger(edge.traversalCount) || edge.traversalCount < 0)) errors.push('Edge run state is invalid.');
-  if (Object.values(value.loopIterations).some((count) => !Number.isInteger(count) || count < 0 || count > value.compiledWorkflow.maxLoopIterations)) errors.push('Loop iteration state is invalid.');
+  if (Object.values(value.loopIterations).some((count) => !Number.isInteger(count) || count < 0 || count > (value.executionConfiguration?.harness.maxLoopIterations ?? value.compiledWorkflow.maxLoopIterations))) errors.push('Loop iteration state is invalid.');
   if (!Array.isArray(value.artifacts) || value.artifacts.length > 1000 || value.artifacts.some((artifact) => artifact.runId !== value.id || !compiledIds.has(artifact.nodeId) || !artifact.id || !artifact.path || artifact.rootPath !== value.rootPath)) errors.push('Run artifacts are invalid.');
   if (!Array.isArray(value.events) || value.events.length > 100_000 || value.events.some((event, index) => event.runId !== value.id || event.sequence !== index + 1 || event.id !== `${value.id}:event:${index + 1}` || !event.timestamp || !event.message)) errors.push('Run event journal is invalid.');
   if (!Array.isArray(value.approvalRecords) || value.approvalRecords.length > 10_000 || value.approvalRecords.some((approval) => !approval.id || !compiledIds.has(approval.nodeId) || !approval.taskId || !Number.isInteger(approval.attempt) || approval.attempt < 1 || !Number.isInteger(approval.iteration) || approval.iteration < 0 || !approval.requestedAt || (approval.decision !== undefined && !['approved', 'rejected', 'revision-requested'].includes(approval.decision)) || (approval.decision !== undefined && (!approval.decidedAt || !approval.decidedBy?.id || !approval.decidedBy.name || !approval.decidedBy.role)) || (approval.keyword !== undefined && !approval.keyword.trim()) || (approval.outcomeAction !== undefined && !['continue', 'revise', 'stop'].includes(approval.outcomeAction)))) errors.push('Runtime approval records are invalid.');

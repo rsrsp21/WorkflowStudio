@@ -10,7 +10,7 @@ import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary'
 
 export function buildFocusedTaskCliArgs(request: CodexFocusedTaskRequest, schemaFile: string, outputFile: string): string[] {
   const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
-  return ['exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--model', request.modelSettings.model, '-c', `model_reasoning_effort=${request.modelSettings.reasoningEffort}`, '--sandbox', boundary.sandbox, '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', boundary.rootPath, buildFocusedTaskPrompt(request)];
+  return ['exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--model', request.modelSettings.model, '-c', `model_reasoning_effort=${request.modelSettings.reasoningEffort}`, ...(request.modelSettings.verbosity ? ['-c', `model_verbosity=${request.modelSettings.verbosity}`] : []), '--sandbox', boundary.sandbox, '--output-schema', schemaFile, '--output-last-message', outputFile, '-C', boundary.rootPath, buildFocusedTaskPrompt(request)];
 }
 import { resolveCodexInvocation } from './codex-runtime';
 

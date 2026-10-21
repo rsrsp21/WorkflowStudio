@@ -15,7 +15,7 @@ describe('Codex App Server planning adapter', () => {
     spawnMock.mockReset();
   });
 
-  it('initializes the stable protocol and runs a restricted read-only planning turn', async () => {
+  it('initializes the required protocol capabilities and runs a restricted read-only planning turn', async () => {
     const stdout = new EventEmitter();
     const stderr = new EventEmitter();
     const requests: Array<Record<string, unknown>> = [];
@@ -69,7 +69,7 @@ describe('Codex App Server planning adapter', () => {
     expect(spawnMock.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['app-server', '--listen', 'stdio://']));
 
     const initialize = requests.find((message) => message.method === 'initialize');
-    expect(initialize).toMatchObject({ params: { capabilities: { optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] } } });
+    expect(initialize).toMatchObject({ params: { capabilities: { experimentalApi: true, optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] } } });
     expect((initialize?.params as Record<string, unknown>).experimentalApi).toBeUndefined();
     expect(requests.some((message) => message.method === 'initialized' && message.id === undefined)).toBe(true);
     expect(requests.some((message) => message.method === 'permissionProfile/list')).toBe(false);
@@ -100,7 +100,7 @@ describe('Codex App Server planning adapter', () => {
       runId: 'run-focused', taskId: 'run-focused:inspect', sourcePlanId: 'plan-focused', workflowId: 'workflow-focused', workflowVersion: 1,
       assignmentId: 'assignment-focused', projectId: 'project-focused', nodeId: 'inspect', nodeName: 'Inspect', nodeType: 'codex', prompt: 'Inspect evidence.',
       workspacePath: ensureStudioHome().projects, input: {}, outputKeys: ['findings'], edgeConditions: [], skills: [],
-      modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', modelSource: 'system', reasoningSource: 'system' },
+      modelSettings: { model: 'gpt-5.6-sol', reasoningEffort: 'medium', verbosity: 'high', modelSource: 'system', reasoningSource: 'system' },
       harness: { sandboxMode: 'read-only', maxRetries: 1, maxLoopIterations: 3, maxConcurrentNodes: 1, allowedTools: [], allowedWorkspacePaths: [ensureStudioHome().projects], requireApprovalForDestructiveActions: true }
     };
     const final = JSON.stringify({
@@ -126,7 +126,7 @@ describe('Codex App Server planning adapter', () => {
     spawnMock.mockReturnValue(child);
 
     await expect(new CodexAppServerAdapter(spawnMock as never).runFocusedTask(focused)).resolves.toMatchObject({ output: { findings: ['evidence'] }, providerThreadId: 'thread-focused' });
-    expect(requests.find((message) => message.method === 'thread/start')).toMatchObject({ params: { cwd: ensureStudioHome().projects, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true } });
+    expect(requests.find((message) => message.method === 'thread/start')).toMatchObject({ params: { cwd: ensureStudioHome().projects, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, config: { model_reasoning_effort: 'medium', model_verbosity: 'high' } } });
     expect(requests.some((message) => message.method === 'permissionProfile/list')).toBe(false);
     expect(requests.find((message) => message.method === 'turn/start')).toMatchObject({ params: { threadId: 'thread-focused', outputSchema: { type: 'object' }, responsesapiClientMetadata: { workflow_studio_run_id: focused.runId, workflow_studio_task_id: focused.taskId, workflow_studio_node_id: focused.nodeId } } });
     expect(child.kill).toHaveBeenCalledOnce();

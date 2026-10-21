@@ -21,6 +21,15 @@ function nodesForSkill(nodes: WorkflowNode[], skillId: string): WorkflowNode[] {
   return nodes.filter((node) => node.skillIds.includes(skillId));
 }
 
+function nodeValidationCriteria(nodes: WorkflowNode[]): string[] {
+  return unique(nodes.flatMap((node) => [
+    `For "${node.name}", verify only this stage's instructions: ${node.prompt}`,
+    `For "${node.name}", use the declared inputs (${node.inputKeys.join(', ') || 'none'}) and produce the declared outputs (${node.outputKeys.join(', ') || 'none'}).`,
+    ...(node.requiredArtifacts ?? []).map((artifact) => `For "${node.name}", produce the required artifact: ${artifact}.`),
+    `For "${node.name}", do not require downstream deliverables or later human approvals unless explicitly required by this node's instructions or declared inputs.`
+  ]));
+}
+
 export function materializeWorkflowSkillDrafts(plan: WorkflowPlan, existingSkills: Skill[]): { plan: WorkflowPlan; drafts: GeneratedSkillDraft[] } {
   const workflowSlug = slug(plan.name);
   const workflowKey = slug(plan.id).slice(-10);
@@ -47,7 +56,7 @@ export function materializeWorkflowSkillDrafts(plan: WorkflowPlan, existingSkill
       inputs: unique(nodes.flatMap((node) => node.inputKeys)),
       outputs: unique(nodes.flatMap((node) => node.outputKeys)),
       requiredPermissions: [],
-      validationCriteria: unique(plan.completionCriteria.length ? plan.completionCriteria : ['Produces the declared outputs for its workflow node.']),
+      validationCriteria: nodeValidationCriteria(nodes),
       familyId: skillId,
       source: `Generated from ${plan.name}`,
       author: 'Codex planner',

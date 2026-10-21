@@ -1,7 +1,7 @@
 export type WorkflowStatus = 'draft' | 'approved' | 'running' | 'paused' | 'completed' | 'failed';
 import type { ProjectWorkflow, Skill } from './workspace';
 import type { ModelSettings } from './model-settings';
-import { validModelSettings } from './model-settings';
+import { modelSettingsErrors } from './model-settings';
 
 export type NodeType = 'agent' | 'codex' | 'tool' | 'validation' | 'approval' | 'loop' | 'success' | 'failure';
 export type WorkflowValueType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'null';
@@ -142,6 +142,11 @@ export function createWorkflowDraft(input: WorkflowDraftInput): WorkflowPlan {
   };
 }
 
+/** Editing a reviewed definition invalidates its approval, not its graph contracts. */
+export function draftWorkflowPlan(plan: WorkflowPlan): WorkflowPlan {
+  return { ...plan, status: 'draft', definitionApproval: undefined, updatedAt: new Date().toISOString() };
+}
+
 export function validateWorkflowPlan(plan: unknown): string[] {
   const value = plan as Partial<WorkflowPlan> | null;
   const errors: string[] = [];
@@ -161,8 +166,8 @@ export function validateWorkflowPlan(plan: unknown): string[] {
   if (!validStringArray(value.constraints)) errors.push('Workflow constraints must contain non-empty strings.');
   if (!Array.isArray(value.openQuestions) || value.openQuestions.some((question) => typeof question !== 'string' || !question.trim())) errors.push('Open questions must contain non-empty strings.');
   if (value.planningLogs !== undefined && (!Array.isArray(value.planningLogs) || value.planningLogs.some((entry) => typeof entry !== 'string' || !entry.trim()))) errors.push('Planning logs must contain non-empty strings.');
-  if (!validModelSettings(value.modelSettings)) errors.push('Workflow model settings are invalid.');
-  if (Array.isArray(value.nodes) && value.nodes.some((node) => !validModelSettings(node?.modelSettings))) errors.push('A node has invalid model settings.');
+  errors.push(...modelSettingsErrors(value.modelSettings).map((error) => `Workflow: ${error}`));
+  if (Array.isArray(value.nodes)) for (const node of value.nodes) errors.push(...modelSettingsErrors(node?.modelSettings).map((error) => `Node ${node?.name ?? 'unknown'}: ${error}`));
   if (!validStringArray(value.completionCriteria)) errors.push('Completion criteria must contain non-empty strings.');
   if (!Array.isArray(value.nodes)) errors.push('Nodes must be an array.');
   if (!Array.isArray(value.edges)) errors.push('Edges must be an array.');
@@ -388,9 +393,6 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
   if (entries.length > 1) warnings.push(`Graph has ${entries.length} entry nodes; confirm that parallel starts are intentional.`);
   const reachable = entries.length ? reachableFrom(entries, plan.edges) : new Set<string>();
   const externalInputs = new Set(workflowExternalInputKeys(plan));
-  if (assignment) {
-    for (const key of externalInputs) if (!assignment.inputOverrides[key]?.trim()) errors.push(`Assignment input is required: ${key}.`);
-  }
   for (const node of plan.nodes) {
     if (entries.length && !reachable.has(node.id)) errors.push(`Node is unreachable: ${node.name}.`);
     if (EXECUTABLE_NODE_TYPES.has(node.type) && !node.prompt.trim()) errors.push(`Node instructions are required: ${node.name}.`);

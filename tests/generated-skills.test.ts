@@ -4,6 +4,31 @@ import { createSkill } from '@/src/domain/workspace';
 import { validPlan } from './fixtures';
 
 describe('workflow skill materialization', () => {
+  it('keeps final workflow checks out of an early validation skill', () => {
+    const source = validPlan();
+    source.completionCriteria = ['Generated screen images conform to the approved direction.', 'The final screen package receives human approval.'];
+    source.nodes = [{ id: 'coverage', name: 'Validate task coverage', type: 'validation', prompt: 'Check that the proposed inventory covers every approved task.', skillIds: [], inputKeys: ['approved_tasks', 'screen_inventory'], outputKeys: ['coverage_decision'], retryLimit: 0, requiresApproval: false }];
+    const result = materializeWorkflowSkillDrafts(source, []);
+    const criteria = result.drafts[0].validationCriteria.join('\n');
+
+    expect(criteria).toContain(source.nodes[0].prompt);
+    expect(criteria).toContain('approved_tasks, screen_inventory');
+    expect(criteria).toContain('coverage_decision');
+    for (const criterion of source.completionCriteria) expect(criteria).not.toContain(criterion);
+    expect(result.plan.completionCriteria).toEqual(source.completionCriteria);
+  });
+
+  it('labels checks for shared skills by node and includes only declared artifacts', () => {
+    const source = validPlan();
+    source.nodes = source.nodes.map((node, index) => ({ ...node, skillIds: ['shared'], requiredArtifacts: index === 1 ? ['Review report'] : [] }));
+    const result = materializeWorkflowSkillDrafts(source, []);
+    const criteria = result.drafts[0].validationCriteria;
+
+    for (const node of source.nodes) expect(criteria).toContain(`For "${node.name}", verify only this stage's instructions: ${node.prompt}`);
+    expect(criteria).toContain(`For "${source.nodes[1].name}", produce the required artifact: Review report.`);
+    expect(criteria).not.toContain(`For "${source.nodes[0].name}", produce the required artifact: Review report.`);
+  });
+
   it('creates draft skills for Codex references and executable nodes without references', () => {
     const source = validPlan();
     const result = materializeWorkflowSkillDrafts(source, []);

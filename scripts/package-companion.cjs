@@ -17,7 +17,7 @@ async function main() {
     fs.rmSync(candidate, { recursive: true, force: true });
   }
   fs.mkdirSync(bundle, { recursive: true });
-  for (const entry of ['app', 'public', 'studio-theme.css', 'package.json', 'package-lock.json', 'next.config.js', 'styles.css', 'policy.cjs', 'control.cjs', 'service.cjs', 'runtime-loader.cjs', 'worker.cjs', 'launcher.cjs', 'start.cjs']) fs.cpSync(path.join(root, 'companion', entry), path.join(bundle, entry), { recursive: true });
+  for (const entry of ['app', 'public', 'studio-theme.css', 'package.json', 'package-lock.json', 'next.config.js', 'styles.css', 'policy.cjs', 'control.cjs', 'service.cjs', 'runtime-loader.cjs', 'worker.cjs', 'worker-supervisor.cjs', 'launcher.cjs', 'start.cjs']) fs.cpSync(path.join(root, 'companion', entry), path.join(bundle, entry), { recursive: true });
   fs.mkdirSync(path.join(bundle, 'scripts'));
   for (const entry of ['studio-home.cjs', 'workflow-studio-runtime.mjs']) fs.copyFileSync(path.join(root, 'scripts', entry), path.join(bundle, 'scripts', entry));
   fs.copyFileSync(path.join(root, 'docs', 'companion-distribution.md'), path.join(bundle, 'README.md'));

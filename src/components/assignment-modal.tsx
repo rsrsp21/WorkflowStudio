@@ -9,8 +9,10 @@ function splitValues(value: string) {
   return value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean);
 }
 
-function inputOverrides(value: string): Record<string, string> {
-  return Object.fromEntries(value.split('\n').map((line) => line.split('=')).filter((parts) => parts.length > 1).map(([key, ...rest]) => [key.trim(), rest.join('=').trim()]).filter(([key]) => key));
+export async function verifyProjectRoot(rootPath: string) {
+  const response = await fetch('/api/projects/inspect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rootPath }) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || result.errors?.[0] || 'The connected companion cannot access this project folder.');
 }
 
 export default function AssignmentModal({ workflow, projects, skills, onClose, onReady }: {
@@ -27,7 +29,6 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
   const [selectedIds, setSelectedIds] = useState<string[]>(() => Array.from(new Set(workflow.nodes.flatMap((node) => node.skillIds))).filter((id) => skills.some((skill) => skill.id === id && skill.status === 'published')));
   const [sandboxMode, setSandboxMode] = useState<ProjectWorkflow['permissions']['sandboxMode']>(workflow.harness.sandboxMode);
   const [tools, setTools] = useState(workflow.harness.allowedTools.join(', '));
-  const [overrides, setOverrides] = useState('');
   const [approvalRequired, setApprovalRequired] = useState(workflow.harness.requireApprovalForDestructiveActions);
   const [workspaceWriteConfirmed, setWorkspaceWriteConfirmed] = useState(false);
   const [destructiveBypassConfirmed, setDestructiveBypassConfirmed] = useState(false);
@@ -41,11 +42,16 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
 
   function selectProject(nextProject: Project) {
     setProject(nextProject);
-    setOverrides((current) => {
-      const values = inputOverrides(current);
-      for (const key of externalInputs) if (!values[key]) values[key] = nextProject.rootPath;
-      return Object.entries(values).map(([key, value]) => `${key}=${value}`).join('\n');
-    });
+  }
+
+  async function selectSavedProject(nextProject: Project) {
+    setBusy(true); setError('');
+    try {
+      await verifyProjectRoot(nextProject.rootPath);
+      selectProject(nextProject);
+    } catch (caught) {
+      setError(`Saved project is not accessible: ${caught instanceof Error ? caught.message : 'Folder inspection failed.'} Select a project allowed by the current companion, or reconnect the companion configured for this saved folder.`);
+    } finally { setBusy(false); }
   }
 
   const eligibleSkills = useMemo(() => skills.filter((skill) => skill.status === 'published' && (
@@ -107,11 +113,13 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
     if (!project || missingPermissions.length) return;
     setBusy(true); setError('');
     try {
+      // Recheck in case the companion or its permitted folders changed during configuration.
+      await verifyProjectRoot(project.rootPath);
       const payload = {
         projectId: project.id,
         workflowId: workflow.id,
         selectedSkillIds: selectedIds,
-        inputOverrides: inputOverrides(overrides),
+        inputOverrides: {},
         permissions: { sandboxMode, allowedTools, allowedWorkspacePaths: [project.rootPath], requireApprovalForDestructiveActions: approvalRequired },
         confirmWorkspaceWrite: workspaceWriteConfirmed,
         confirmDestructiveBypass: destructiveBypassConfirmed
@@ -130,17 +138,18 @@ export default function AssignmentModal({ workflow, projects, skills, onClose, o
 
   return <div className="dash-modal-backdrop"><section className="dash-modal assignment-modal" aria-label="Configure workflow assignment">
     <header><div><h2>Use {workflow.name}</h2><p>{project ? 'Configure this project assignment. The reusable workflow remains unchanged.' : 'Choose the project root for this use of the workflow.'}</p></div><button className="dash-icon-button" type="button" aria-label="Close" onClick={onClose}><UiIcon name="close" /></button></header>
-    {error && <p className="route-banner error">{error}</p>}
+    {error && <p className="route-banner error" role="alert">{error}</p>}
     {!project ? <div className="assignment-project-step"><div>
       <label htmlFor="assignment-project-name">Project name</label><input id="assignment-project-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Policy workspace" />
       <label htmlFor="assignment-project-root">Project root</label><div className="inline-control"><input id="assignment-project-root" value={rootPath} onChange={(event) => { setRootPath(event.target.value); setInspection(null); }} placeholder="C:\\projects\\policy-docs" /><button className="dash-button secondary" type="button" disabled={busy || !rootPath.trim()} onClick={() => void inspect()}>Inspect</button></div>
-      <button className="text-button" type="button" onClick={() => void autofillAppFolder()}>Autofill with this app folder</button>
-      {projects.length > 0 && <div className="assignment-recent"><strong>Saved projects</strong>{projects.filter((item) => item.status === 'active').map((item) => <button type="button" key={item.id} onClick={() => selectProject(item)}><span>{item.name}</span><small>{item.rootPath}</small></button>)}</div>}
+      <button className="text-button" type="button" onClick={() => void autofillAppFolder()}>Use companion projects folder</button>
+      {projects.length > 0 && <div className="assignment-recent"><strong>Saved projects</strong>{projects.filter((item) => item.status === 'active').map((item) => <button type="button" key={item.id} disabled={busy} onClick={() => void selectSavedProject(item)}><span>{item.name}</span><small>{item.rootPath}</small></button>)}</div>}
     </div><aside>{inspection ? <><strong>{inspection.workspaceKind === 'repository' ? 'Repository detected' : inspection.workspaceKind === 'empty' ? 'Empty project folder' : 'Existing workspace'}</strong><code>{inspection.rootPath}</code><p>{inspection.entryCount} entries · inspection was read-only</p><button className="dash-button primary" type="button" disabled={busy || !name.trim()} onClick={() => void confirmProject()}>Continue to configuration</button></> : <><strong>No project selected</strong><p>The root path is stored on the assignment, not on the reusable workflow.</p></>}</aside></div> : <div className="assignment-config">
       <section><div className="assignment-project-summary"><div><strong>{project.name}</strong><code>{project.rootPath}</code></div><button className="text-button" type="button" onClick={() => setProject(null)}>Change project</button></div>
+        {externalInputs.length > 0 && <p className="field-help">The run will ask for missing information when a step needs it: {externalInputs.map((key) => key.replaceAll('_', ' ')).join(', ')}.</p>}
         <h3>Skills and pinned versions</h3><p className="field-help">Only active published versions can be selected. Order is preserved on this assignment.</p>
         <div className="assignment-skills">{eligibleSkills.map((skill) => { const index = selectedIds.indexOf(skill.id); return <div key={skill.id} className={index >= 0 ? 'selected' : ''}><label><input type="checkbox" checked={index >= 0} onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, skill.id] : current.filter((id) => id !== skill.id))} /><span><strong>{skill.name}</strong><small>v{skill.version} · {skill.estimatedContextTokens.toLocaleString()} tokens · {skill.compatibility.join(', ')}</small></span></label>{index >= 0 && <span><button type="button" aria-label={`Move ${skill.name} up`} disabled={index === 0} onClick={() => move(skill.id, -1)}>↑</button><button type="button" aria-label={`Move ${skill.name} down`} disabled={index === selectedIds.length - 1} onClick={() => move(skill.id, 1)}>↓</button></span>}</div>; })}</div>
-      </section><aside><h3>Assignment controls</h3><label htmlFor="assignment-sandbox">Sandbox</label><select id="assignment-sandbox" value={sandboxMode} onChange={(event) => { setSandboxMode(event.target.value as typeof sandboxMode); setWorkspaceWriteConfirmed(false); }}><option value="read-only">Read-only</option><option value="workspace">Workspace write</option><option value="isolated">Isolated</option></select><label htmlFor="assignment-tools">Allowed tools / permissions</label><textarea id="assignment-tools" rows={3} value={tools} onChange={(event) => setTools(event.target.value)} placeholder="One tool or permission per line" /><label htmlFor="assignment-inputs">Assignment inputs</label><textarea id="assignment-inputs" rows={Math.max(3, externalInputs.length)} value={overrides} onChange={(event) => setOverrides(event.target.value)} placeholder={externalInputs.length ? externalInputs.map((key) => `${key}=${project.rootPath}`).join('\n') : 'reportFormat=markdown'} />{externalInputs.length > 0 && <p className="field-help">Required source inputs are autofilled with the selected project root. Change a value when a source lives elsewhere inside the approved root.</p>}<label className="approval-check"><input type="checkbox" checked={approvalRequired} onChange={(event) => { setApprovalRequired(event.target.checked); setDestructiveBypassConfirmed(false); }} />Require approval for destructive actions</label>{sandboxMode === 'workspace' && <label className="approval-check elevated-confirmation"><input type="checkbox" checked={workspaceWriteConfirmed} onChange={(event) => setWorkspaceWriteConfirmed(event.target.checked)} />I confirm this assignment may write inside the selected project root.</label>}{!approvalRequired && <label className="approval-check elevated-confirmation"><input type="checkbox" checked={destructiveBypassConfirmed} onChange={(event) => setDestructiveBypassConfirmed(event.target.checked)} />I understand destructive actions will not pause for approval.</label>}
+      </section><aside><h3>Assignment controls</h3><label htmlFor="assignment-sandbox">Sandbox</label><select id="assignment-sandbox" value={sandboxMode} onChange={(event) => { setSandboxMode(event.target.value as typeof sandboxMode); setWorkspaceWriteConfirmed(false); }}><option value="read-only">Read-only</option><option value="workspace">Workspace write</option><option value="isolated">Isolated</option></select><label htmlFor="assignment-tools">Allowed tools / permissions</label><textarea id="assignment-tools" rows={3} value={tools} onChange={(event) => setTools(event.target.value)} placeholder="One tool or permission per line" /><label className="approval-check"><input type="checkbox" checked={approvalRequired} onChange={(event) => { setApprovalRequired(event.target.checked); setDestructiveBypassConfirmed(false); }} />Require approval for destructive actions</label>{sandboxMode === 'workspace' && <label className="approval-check elevated-confirmation"><input type="checkbox" checked={workspaceWriteConfirmed} onChange={(event) => setWorkspaceWriteConfirmed(event.target.checked)} />I confirm this assignment may write inside the selected project root.</label>}{!approvalRequired && <label className="approval-check elevated-confirmation"><input type="checkbox" checked={destructiveBypassConfirmed} onChange={(event) => setDestructiveBypassConfirmed(event.target.checked)} />I understand destructive actions will not pause for approval.</label>}
         <div className="assignment-cost"><strong>{contextTokens.toLocaleString()} estimated tokens</strong><span>{selected.length} selected skill{selected.length === 1 ? '' : 's'}</span></div>
         {(missingPermissions.length > 0 || stale.length > 0 || overlappingTriggers.length > 0 || contextTokens > 8000) && <div className="validation-summary warning"><strong>Review configuration</strong>{missingPermissions.length > 0 && <p>Missing permissions: {missingPermissions.join(', ')}</p>}{stale.length > 0 && <p>Stale skills: {stale.map((skill) => skill.name).join(', ')}</p>}{overlappingTriggers.length > 0 && <p>Overlapping triggers: {overlappingTriggers.join(', ')}</p>}{contextTokens > 8000 && <p>Combined context cost is high.</p>}</div>}
         <button className="dash-button primary assignment-submit" type="button" disabled={busy || missingPermissions.length > 0 || sandboxMode === 'workspace' && !workspaceWriteConfirmed || !approvalRequired && !destructiveBypassConfirmed} onClick={() => void createAssignment()}>{busy ? 'Creating assignment…' : 'Create assignment and review graph'}</button>

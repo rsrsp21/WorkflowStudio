@@ -43,6 +43,8 @@ describe('Phase 4 runtime workspace boundaries', () => {
     const readOnlyArgs = buildFocusedTaskCliArgs(readOnly, 'schema.json', 'output.json');
     expect(readOnlyArgs).toEqual(expect.arrayContaining(['--ignore-user-config', '--sandbox', 'read-only', '-C', readOnly.workspacePath]));
     expect(readOnlyArgs).not.toContain('--add-dir');
+    readOnly.modelSettings.verbosity = 'low';
+    expect(buildFocusedTaskCliArgs(readOnly, 'schema.json', 'output.json')).toContain('model_verbosity=low');
 
     const writable = focusedRequest('workspace');
     expect(buildFocusedTaskCliArgs(writable, 'schema.json', 'output.json')).toEqual(expect.arrayContaining(['--sandbox', 'workspace-write', '-C', writable.workspacePath]));

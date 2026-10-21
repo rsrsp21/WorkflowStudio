@@ -45,9 +45,9 @@ describe('Phase 3 project workflow assignment API', () => {
       stores.projects.writeAll([projectOne, projectTwo]), stores.skills.writeAll([firstSkill, secondSkill]), stores.workflows.writeAll([definition])
     ]);
     const route = await import('@/src/app/api/assignments/route');
-    const create = (projectId: string) => route.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers, body: JSON.stringify({ projectId, workflowId: plan.id, selectedSkillIds: [secondSkill.id, firstSkill.id] }) }));
-    const firstResponse = await create(projectOne.id); const first = await firstResponse.json();
-    const secondResponse = await create(projectTwo.id); const second = await secondResponse.json();
+    const create = (projectId: string, projectRoot: string) => route.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers, body: JSON.stringify({ projectId, workflowId: plan.id, selectedSkillIds: [secondSkill.id, firstSkill.id], inputOverrides: { project: projectRoot } }) }));
+    const firstResponse = await create(projectOne.id, projectOne.rootPath); const first = await firstResponse.json();
+    const secondResponse = await create(projectTwo.id, projectTwo.rootPath); const second = await secondResponse.json();
     expect(firstResponse.status).toBe(201); expect(secondResponse.status).toBe(201);
     expect(first.assignment.selectedSkills).toEqual([{ skillId: secondSkill.id, version: 3 }, { skillId: firstSkill.id, version: 1 }]);
     expect(first.assignment.projectId).toBe(projectOne.id); expect(second.assignment.projectId).toBe(projectTwo.id);
@@ -60,10 +60,12 @@ describe('Phase 3 project workflow assignment API', () => {
     expect(graphSaveResponse.status).toBe(200);
     expect((await graphSaveResponse.json()).assignment.graphOverride.name).toBe('Project one tailored review');
     expect(await stores.workflows.readAll()).toEqual([originalDefinition]);
-    const approvalResponse = await route.PATCH(new Request('http://localhost/api/assignments', { method: 'PATCH', headers, body: JSON.stringify({ id: first.assignment.id, status: 'ready' }) }));
+    const approvalResponse = await route.PATCH(new Request('http://localhost/api/assignments', { method: 'PATCH', headers, body: JSON.stringify({ id: first.assignment.id, graphOverride: { ...assignmentGraph, modelSettings: { model: 'gpt-5.6-luna', reasoningEffort: 'medium' } }, status: 'ready' }) }));
     expect(approvalResponse.status).toBe(200);
     const approvedAssignment = (await approvalResponse.json()).assignment;
     expect(approvedAssignment.status).toBe('ready');
+    expect(approvedAssignment.graphOverride.modelSettings.model).toBe('gpt-5.6-luna');
+    expect(approvedAssignment.configurationVersion).toBe(first.assignment.configurationVersion + 2);
     expect(approvedAssignment.approval).toMatchObject({ workflowVersion: definition.version, configurationVersion: approvedAssignment.configurationVersion, approvedBy: { role: 'builder' } });
     const changedResponse = await route.PATCH(new Request('http://localhost/api/assignments', { method: 'PATCH', headers, body: JSON.stringify({ id: first.assignment.id, permissions: { allowedTools: ['read-file'] } }) }));
     const changedAssignment = (await changedResponse.json()).assignment;
@@ -85,8 +87,24 @@ describe('Phase 3 project workflow assignment API', () => {
     const stores = createWorkspaceStores(directory, auth.user.id);
     await Promise.all([stores.projects.writeAll([project]), stores.workflows.writeAll([definition]), stores.skills.writeAll([draft])]);
     const route = await import('@/src/app/api/assignments/route');
-    const response = await route.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers, body: JSON.stringify({ projectId: project.id, workflowId: plan.id, selectedSkillIds: [draft.id] }) }));
+    const response = await route.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers, body: JSON.stringify({ projectId: project.id, workflowId: plan.id, selectedSkillIds: [draft.id], inputOverrides: { project: project.rootPath } }) }));
     expect(response.status).toBe(400);
     expect((await response.json()).errors.join(' ')).toContain('published');
+  });
+
+  it('leaves external workflow inputs empty for the live run to request', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-required-inputs-')); temporaryDirectories.push(directory);
+    vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory); vi.resetModules();
+    const plan = { ...structuredClone(STARTER_WORKFLOWS[0]), id: 'workflow-required-inputs', starter: false, status: 'approved' as const };
+    const project = createProject({ id: 'required-input-project', name: 'Project', rootPath: directory, workspaceKind: 'workspace' });
+    const definition = createWorkflow({ id: plan.id, name: plan.name, domain: plan.domain ?? 'General', status: 'published' });
+    const auth = await authFor(plan);
+    const stores = createWorkspaceStores(directory, auth.user.id);
+    await Promise.all([stores.projects.writeAll([project]), stores.workflows.writeAll([definition])]);
+    const route = await import('@/src/app/api/assignments/route');
+    const response = await route.POST(new Request('http://localhost/api/assignments', { method: 'POST', headers: auth.headers, body: JSON.stringify({ projectId: project.id, workflowId: plan.id }) }));
+    expect(response.status).toBe(201);
+    expect((await response.json()).assignment.inputOverrides).toEqual({});
+    expect(await stores.projectWorkflows.readAll()).toHaveLength(1);
   });
 });

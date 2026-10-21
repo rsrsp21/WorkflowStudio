@@ -29,6 +29,9 @@ describe('Phase 4 compilation UI', () => {
     expect(html).toContain('Compiled run');
     expect(html).toContain('Execution identity');
     expect(html).toContain('Compiled node tasks');
+    expect(html).toContain('Live workflow graph');
+    expect(html).toContain('Assignment inputs before execution');
+    expect(html).toContain('C:\\projects\\ui');
     expect(html).toContain('Workflow runner');
     expect(html).toContain('Route decisions');
     expect(html).toContain('Loop usage');
@@ -38,6 +41,17 @@ describe('Phase 4 compilation UI', () => {
     expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Run workflow<\/button>/);
     expect(html).toContain(run.compiledWorkflow.nodes[0].focusedPrompt);
     expect(html).not.toContain(planningPrompt);
+  });
+
+  it('shows the requested node inputs and highlights its graph node while waiting', () => {
+    const { run } = compiledRun();
+    run.pendingInput = { nodeId: run.compiledWorkflow.nodes[0].id, keys: ['rough_product_idea', 'project_context'] };
+    const html = renderToStaticMarkup(<RunSummaryPage run={run} />);
+    expect(html).toContain('Input needed:');
+    expect(html).toContain('rough product idea');
+    expect(html).toContain('project context');
+    expect(html).toContain('run-graph-node input-required');
+    expect(html).toContain('Continue workflow');
   });
 
   it('connects approved graph compilation to the protected run route', async () => {

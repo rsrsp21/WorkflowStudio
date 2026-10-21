@@ -11,6 +11,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ organ
   const role = await organizations.membershipRole(organizationId, user.id);
   if (!canManageOrganization(role)) return NextResponse.json({ error: 'Organization administrator access is required.' }, { status: 403 });
   const body = await request.json().catch(() => ({}));
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some((key) => !['model', 'reasoningEffort'].includes(key))) return NextResponse.json({ errors: ['Organization defaults support model and reasoning effort. Configure verbosity on a workflow, node, or run; temperature and top-p are unavailable with Codex.'] }, { status: 400 });
   const settings = { ...(typeof body.model === 'string' && body.model ? { model: body.model } : {}), ...(typeof body.reasoningEffort === 'string' && body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}) } as ModelSettings;
   if (!validModelSettings(settings) || (settings.model && !CODEX_MODELS.includes(settings.model as typeof CODEX_MODELS[number])) || (settings.reasoningEffort && !REASONING_EFFORTS.includes(settings.reasoningEffort as typeof REASONING_EFFORTS[number]))) return NextResponse.json({ errors: ['Model settings are invalid.'] }, { status: 400 });
   await organizations.setModelSettings(organizationId, settings);

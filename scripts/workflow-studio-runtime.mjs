@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 let CONFIG_PATH;
 const RUNTIME_PACKAGE_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const COMPANION_PROTOCOL_VERSION = 1;
-const COMPANION_APP_VERSION = '0.1.0';
+const COMPANION_APP_VERSION = '0.1.1';
 let stopping = false;
 let shutdown = new AbortController();
 const activeClients = new Set();
@@ -28,6 +28,17 @@ function argumentsFrom(argv) {
 }
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+export function startRuntimeHeartbeat(send, onError, intervalMs = 15_000) {
+  let active = true;
+  let inFlight = false;
+  const timer = setInterval(() => {
+    if (!active || inFlight) return;
+    inFlight = true;
+    void Promise.resolve().then(send).catch((error) => { if (active) onError(error); }).finally(() => { inFlight = false; });
+  }, intervalMs);
+  return () => { active = false; clearInterval(timer); };
+}
 
 function safeServerUrl(value) {
   const url = new URL(value);
@@ -91,8 +102,6 @@ async function waitForRuntimeEvent(server, token, accept, options = {}) {
   } finally { await reader.cancel().catch(() => undefined); }
 }
 
-const waitForRuntimeJobEvent = (server, token) => waitForRuntimeEvent(server, token, (type) => type === 'job');
-
 async function loadConfiguration(args) {
   let stored = {};
   try { stored = JSON.parse(await readFile(CONFIG_PATH, 'utf8')); } catch {}
@@ -148,8 +157,8 @@ export class AppServerClient {
 
   async initialize() {
     await this.request('initialize', {
-      clientInfo: { name: 'workflow_studio_runtime', title: 'Workflow Studio Runtime', version: '0.1.0' },
-      capabilities: { optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] }
+      clientInfo: { name: 'workflow_studio_runtime', title: 'Workflow Studio Runtime', version: COMPANION_APP_VERSION },
+      capabilities: { experimentalApi: true, optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] }
     });
     this.write({ method: 'initialized', params: {} });
   }
@@ -366,6 +375,13 @@ function readableEvent(message, threadId) {
   return null;
 }
 
+export function codexRuntimePolicy(task) {
+  return {
+    approvalPolicy: task.requireRuntimeApprovals ? 'on-request' : 'never',
+    sandbox: task.permission === 'workspace' ? 'workspace-write' : 'read-only'
+  };
+}
+
 async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, runtimeControl) {
   const cwd = await authorizedWorkingDirectory(task.cwd, allowedRoots);
   let finalMessage = '';
@@ -376,6 +392,8 @@ async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, r
   let finished = false;
   let cancellationController;
   const completion = new Promise((resolve, reject) => { resolveCompletion = resolve; rejectCompletion = reject; });
+  // A fast turn failure can arrive before initialization has reached Promise.race.
+  void completion.catch(() => undefined);
   const client = new AppServerClient(cwd, (message) => {
     const params = message.params || {};
     if (message.method === 'item/agentMessage/delta' && typeof params.delta === 'string') streamedMessage += params.delta;
@@ -385,19 +403,21 @@ async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, r
       else rejectCompletion(new Error(params.turn?.error?.message || `Codex turn ${params.turn?.status || 'failed'}.`));
     }
     const event = readableEvent(message, threadId);
-    if (event) void publishEvent(event);
+    if (event) void publishEvent(event).catch((error) => console.warn(`Runtime progress upload: ${error.message}`));
   }, requestApproval);
   try {
     await client.initialize();
     const accountResult = await client.request('account/read', { refreshToken: true });
     if (accountResult?.account?.type !== 'chatgpt') throw new Error('This runtime is not signed in with a ChatGPT Codex account. Run npm run runtime:login with the same --home folder, then restart the companion.');
-    const approvalPolicy = task.requireRuntimeApprovals ? 'unlessTrusted' : 'never';
-    const sandbox = task.permission === 'workspace' ? 'workspace-write' : 'read-only';
+    const { approvalPolicy, sandbox } = codexRuntimePolicy(task);
     const thread = await client.request('thread/start', {
       cwd, approvalPolicy, sandbox,
       ephemeral: true, serviceName: task.serviceName,
       ...(task.modelSettings?.model ? { model: task.modelSettings.model } : {}),
-      ...(task.modelSettings?.reasoningEffort ? { config: { model_reasoning_effort: task.modelSettings.reasoningEffort } } : {})
+      config: {
+        ...(task.modelSettings?.reasoningEffort ? { model_reasoning_effort: task.modelSettings.reasoningEffort } : {}),
+        ...(task.modelSettings?.verbosity ? { model_verbosity: task.modelSettings.verbosity } : {})
+      }
     });
     threadId = thread?.thread?.id;
     if (!threadId) throw new Error('Codex App Server did not return a thread id.');
@@ -487,6 +507,39 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
   console.log(`Workflow Studio runtime connected to ${configuration.server}`);
   console.log(`Allowed project roots: ${configuration.allowedRoots.join(', ')}`);
 
+  let heartbeatBusy = false;
+  const heartbeat = async () => {
+    if (heartbeatBusy || stopping) return;
+    heartbeatBusy = true;
+    try {
+      await request(configuration.server, '/api/runtime/agent/heartbeat', configuration.token, {
+        authMode: account?.type === 'chatgpt' ? 'chatgpt' : 'unavailable',
+        codexAccountLabel: account?.email || account?.planType || undefined,
+        protocolVersion: COMPANION_PROTOCOL_VERSION, companionVersion: COMPANION_APP_VERSION, ...capabilities
+      });
+    } finally { heartbeatBusy = false; }
+  };
+  const stopHeartbeat = startRuntimeHeartbeat(heartbeat, (error) => {
+      console.warn(`Runtime heartbeat: ${error.message}`);
+      if ([401, 403, 426].includes(error.status)) {
+        onStatus({ status: 'error', paired: false, message: 'Runtime authorization or compatibility changed. Reconnect from Workflow Studio.' });
+        stopRuntime();
+      }
+  });
+  const completeJob = async (job, result) => {
+    while (!stopping) {
+      try {
+        await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, ...result });
+        return;
+      } catch (error) {
+        if ([401, 403, 409, 426].includes(error.status)) throw error;
+        onStatus({ status: 'reconnecting', message: 'Saving the completed task after a connection interruption.' });
+        console.warn(`Runtime result upload: ${error.message}`);
+        await delay(3000);
+      }
+    }
+  };
+  try {
   while (!stopping) {
     try {
       await request(configuration.server, '/api/runtime/agent/heartbeat', configuration.token, {
@@ -498,23 +551,29 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
       });
       onStatus({ status: account?.type === 'chatgpt' ? 'online' : 'sign-in-required', accountLabel: account?.email || account?.planType || '', server: configuration.server });
       const { job } = await request(configuration.server, '/api/runtime/agent/jobs/next', configuration.token, {});
-      if (!job) { await waitForRuntimeJobEvent(configuration.server, configuration.token); continue; }
+      if (!job) {
+        // Periodically reconcile the durable queue even when a notification is lost.
+        await waitForRuntimeEvent(configuration.server, configuration.token, (type) => type === 'job', { signal: AbortSignal.timeout(20_000) }).catch((error) => {
+          if (!['TimeoutError', 'AbortError'].includes(error.name)) throw error;
+        });
+        continue;
+      }
       onStatus({ status: 'working', message: 'Running a workflow task.' });
       let sequence = 0;
       const publishEvent = (event) => request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/events`, configuration.token, { leaseId: job.leaseId, sequence: sequence++, event });
       try {
         if (job.kind === 'skill-discovery') {
-          await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, result: { skills: await discoverCodexSkills() } });
+          await completeJob(job, { result: { skills: await discoverCodexSkills() } });
           continue;
         }
         if (job.kind === 'workspace-inspection') {
           const result = await runWorkspaceTask(job.payload, configuration.allowedRoots);
-          await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, result });
+          await completeJob(job, { result });
           continue;
         }
         if (job.kind === 'artifact-read') {
           const result = await readArtifactTask(job.payload, configuration.allowedRoots);
-          await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, result });
+          await completeJob(job, { result });
           continue;
         }
         const result = await runCodexTask(
@@ -539,10 +598,10 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
           }
         );
         account = result.account;
-        await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, result: { raw: result.raw, providerThreadId: result.providerThreadId } });
+        await completeJob(job, { result: { raw: result.raw, providerThreadId: result.providerThreadId } });
       } catch (error) {
         const current = await readRequest(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}`, configuration.token).catch(() => null);
-        if (current?.job?.status !== 'cancelled') await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, error: error instanceof Error ? error.message : 'Local runtime task failed.' });
+        if (current?.job?.status !== 'cancelled' && current?.job?.leaseId === job.leaseId) await completeJob(job, { error: error instanceof Error ? error.message : 'Local runtime task failed.' });
       }
     } catch (error) {
       if (stopping) break;
@@ -553,6 +612,7 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
       await delay(3_000);
     }
   }
+  } finally { stopHeartbeat(); }
 }
 
 export function stopRuntime() {
