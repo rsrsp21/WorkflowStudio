@@ -5,6 +5,9 @@ import BackButton from './back-button';
 import { graphEdgePath, layoutWorkflowGraph } from '@/src/domain/graph-layout';
 import type { NodeRunStatus, RunEvent, WorkflowRun } from '@/src/domain/runtime';
 import type { RuntimeToolApproval } from '@/src/domain/runtime-connection';
+import { failedStepForRetry } from '@/src/domain/failed-step-retry';
+import { rejectedValidationForRecheck } from '@/src/domain/rejected-validation';
+import { isTerminalRunStatus, runElapsedEndTime } from '@/src/domain/run-timing';
 import RunExecutionControl from './run-execution-control';
 import RunExecutionSettingsControl from './run-execution-settings-control';
 import { executionHarness, executionModelSettings } from '@/src/domain/execution-settings-view';
@@ -164,16 +167,18 @@ export default function RunSummaryPage({ run: initialRun }: { run: WorkflowRun }
   }, [run.id, updateRun]);
 
   useEffect(() => {
+    if (isTerminalRunStatus(run.status)) return;
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [run.status]);
 
   const compiled = run.compiledWorkflow;
   const currentHarness = executionHarness(run);
   const active = run.nodeRuns.some((node) => node.status === 'running' || node.status === 'waiting-approval');
   const interrupted = run.nodeRuns.some((node) => node.status === 'running');
   const pending = run.nodeRuns.filter((node) => node.status === 'pending').length;
-  const latestError = [...run.nodeRuns].reverse().find((node) => node.error)?.error;
+  const rejectedValidation = rejectedValidationForRecheck(run);
+  const latestError = [...run.nodeRuns].reverse().find((node) => node.error)?.error ?? rejectedValidation?.summary;
   const activeApproval = [...run.approvalRecords].reverse().find((approval) => !approval.resumedAt && run.nodeRuns.find((node) => node.nodeId === approval.nodeId)?.status === 'waiting-approval');
   const pendingToolApprovals = toolApprovals.filter((approval) => approval.status === 'pending');
   const counts = useMemo(() => run.nodeRuns.reduce<Record<DisplayStatus, number>>((summary, node) => { summary[displayStatus(node.status)] += 1; return summary; }, { active: 0, pending: 0, completed: 0, failed: 0, blocked: 0, 'approval-waiting': 0 }), [run.nodeRuns]);
@@ -186,7 +191,7 @@ export default function RunSummaryPage({ run: initialRun }: { run: WorkflowRun }
     <HarnessLayers run={run} />
     <section className="run-live-metrics" aria-label="Run status summary">
       {(['active', 'approval-waiting', 'pending', 'completed', 'failed', 'blocked'] as DisplayStatus[]).map((status) => <article key={status} className={status}><span>{title(status)}</span><strong>{counts[status]}</strong></article>)}
-      <article><span>Elapsed</span><strong>{elapsed(run.createdAt, clock)}</strong></article><article><span>Retries</span><strong>{retries}</strong></article>
+      <article><span>Elapsed</span><strong>{elapsed(run.createdAt, runElapsedEndTime(run, clock))}</strong></article><article><span>Retries</span><strong>{retries}</strong></article>
     </section>
     {run.pendingInput && <RuntimeInputControl key={`${run.pendingInput.nodeId}:${run.pendingInput.keys.join(',')}`} run={run} onRunUpdated={(updated) => { updateRun(updated); setAutoRunKey((current) => current + 1); }} />}
     <section className="run-summary">
@@ -206,7 +211,7 @@ export default function RunSummaryPage({ run: initialRun }: { run: WorkflowRun }
         {run.status === 'compiled' && <RunExecutionSettingsControl key={run.executionConfiguration?.revision ?? 0} run={run} onRunUpdated={updateRun} onEditingChange={setSettingsEditing} />}
         {pendingToolApprovals.map((approval) => <RuntimeToolApprovalControl key={approval.id} runId={run.id} approval={approval} onDecided={(updated) => setToolApprovals((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate))} />)}
         {activeApproval && <RuntimeApprovalControl key={`${activeApproval.id}:${activeApproval.decision ?? 'pending'}`} run={run} approval={activeApproval} onRunUpdated={(updated) => { updateRun(updated); if (updated.status === 'running') setAutoRunKey((current) => current + 1); }} />}
-        <RunExecutionControl runId={run.id} status={run.status} active={active || settingsEditing} interrupted={interrupted} pending={pending} runtimeWaiting={Boolean(run.runtimeWaiting)} inputRequired={Boolean(run.pendingInput)} latestError={latestError} autoStartKey={autoRunKey} onRunUpdated={updateRun} />
+        <RunExecutionControl retryable={Boolean(failedStepForRetry(run))} recheckable={Boolean(rejectedValidation)} runId={run.id} status={run.status} active={active || settingsEditing} interrupted={interrupted} pending={pending} runtimeWaiting={Boolean(run.runtimeWaiting)} inputRequired={Boolean(run.pendingInput)} latestError={latestError} autoStartKey={autoRunKey} onRunUpdated={updateRun} />
         <section><h2>Execution identity</h2><dl><div><dt>Run</dt><dd>{run.id}</dd></div><div><dt>Assignment</dt><dd>{run.assignmentId}</dd></div><div><dt>Project</dt><dd>{run.projectId}</dd></div><div><dt>Workflow</dt><dd>{run.workflowId} · v{run.workflowVersion}</dd></div><div><dt>Project root</dt><dd>{run.rootPath}</dd></div></dl></section>
         <section><h2>Current execution harness</h2><dl><div><dt>Sandbox</dt><dd>{currentHarness.sandboxMode}</dd></div><div><dt>Allowed paths</dt><dd>{currentHarness.allowedWorkspacePaths.length}</dd></div><div><dt>Allowed tools</dt><dd>{currentHarness.allowedTools.length}</dd></div><div><dt>Loop usage</dt><dd>{Object.values(run.loopIterations).reduce((total, count) => total + count, 0)} / {currentHarness.maxLoopIterations}</dd></div><div><dt>Destructive approval</dt><dd>{currentHarness.requireApprovalForDestructiveActions ? 'Required' : 'Not required'}</dd></div></dl></section>
       </aside>

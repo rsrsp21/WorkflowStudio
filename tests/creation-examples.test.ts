@@ -40,4 +40,26 @@ describe('creation examples', () => {
       expect(example.estimatedContextTokens).toBeGreaterThan(0);
     }
   });
+
+  it('gives all workflow examples user-controlled quality revisions and project delivery rules', () => {
+    for (const example of WORKFLOW_CREATION_EXAMPLES) {
+      expect(example.approvals).toContain('before any bounded revision loop');
+      expect(example.approvals).toContain('continue with recorded tradeoffs');
+      expect(example.approvals).toContain('revision limit');
+      expect(example.constraints).toContain('selected project folder');
+      expect(example.constraints).toContain('once per attempt');
+      expect(example.constraints).toContain('cannot bypass missing files');
+    }
+  });
+
+  it('makes UI consistency advisory rather than a forced regeneration loop', () => {
+    const workflow = WORKFLOW_CREATION_EXAMPLES.find((example) => example.id === 'ui-screen-generation')!;
+    expect(workflow.approvals).toContain('CONTINUE WITH SCREENS, REVISE SELECTED SCREENS, and STOP');
+    expect(workflow.constraints).toContain('never automatically regenerate');
+    expect(workflow.constraints).toContain('not pixel-perfect');
+    const skill = SKILL_CREATION_EXAMPLES.find((example) => example.id === 'ui-screen-generator')!;
+    expect(skill.instructions).toContain('Never regenerate automatically');
+    expect(skill.requiredPermissions).toContain('workspace.write');
+    expect(skill.validationCriteria).not.toContain('Shared components remain consistent');
+  });
 });

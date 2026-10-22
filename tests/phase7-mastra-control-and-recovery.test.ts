@@ -8,6 +8,7 @@ import { updateRunExecutionSettings } from '@/src/domain/run-execution-settings'
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
 import { testAssignmentApproval } from './test-helpers';
 import { RuntimeUnavailableError } from '@/src/domain/runtime-unavailable';
+import type { Mastra } from '@mastra/core/mastra';
 
 let directory = '';
 let adapters: Array<{ close(): Promise<void> }> = [];
@@ -101,6 +102,34 @@ async function userAndRepository() {
 }
 
 describe('Phase 7 Mastra control flow and PostgreSQL recovery', () => {
+  it('rechecks an explicitly rejected validation from durable state without a new workflow run', async () => {
+    const { user, repository } = await userAndRepository();
+    const source = graph('branch');
+    let valid = false;
+    const executed: string[] = [];
+    const executor: NodeTaskExecutor = { execute: async ({ node }) => {
+      executed.push(node.id);
+      if (node.id === 'route') return { output: { choice: valid ? 'accept' : 'stop' }, selectedCondition: valid ? 'accept' : 'stop' };
+      return node.id === 'failure' ? { output: { reason: 'Rejected mapping' } } : { output: { result: 'Checked' } };
+    } };
+    const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
+    const schema = `test_${path.basename(directory).replace(/\W/g, '_')}_recheck`;
+    const first = new LocalMastraAdapter({ executor, store: repository, storageSchema: schema }); adapters.push(first);
+    const compiled = await first.compile(user.id, source, assignmentFor(source), [], 'run_validation-recheck');
+    if (!compiled.run || !compiled.registration) throw new Error(compiled.errors.join(' '));
+    await first.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: compiled.run });
+    const failed = await repository.read(user.id, compiled.run.id);
+    expect(failed?.status).toBe('failed');
+    const { recheckRejectedValidation } = await import('@/src/domain/runtime-engine');
+    const ready = recheckRejectedValidation(failed!).run;
+    await repository.upsert(user.id, ready); await first.close(); valid = true;
+    const second = new LocalMastraAdapter({ executor, store: repository, storageSchema: schema }); adapters.push(second);
+    await second.start(compiled.registration.registrationKey, ready.id, { userId: user.id, run: ready });
+    const completed = await repository.read(user.id, ready.id);
+    expect(completed?.status).toBe('completed');
+    expect(completed?.events.slice(0, failed!.events.length)).toEqual(failed!.events);
+    expect(executed).toEqual(['route', 'failure', 'route', 'success']);
+  }, 60_000);
   it('returns when the runtime disconnects and resumes without exhausting retries', async () => {
     const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
     const { user, repository } = await userAndRepository();
@@ -342,5 +371,109 @@ describe('Phase 7 Mastra control flow and PostgreSQL recovery', () => {
     expect(reconciled.events.length).toBeGreaterThan(staleSnapshot.events.length);
     expect(nextRunnableNode(reconciled)?.id).toBe('success');
     expect(reconciled.nodeRuns.find((node) => node.nodeId === 'route')).toMatchObject({ status: 'completed', attempt: 1 });
+  });
+
+  it('compares snapshot event content independently of JSON object key order', async () => {
+    const { user } = await userAndRepository();
+    const source = graph('branch');
+    const { LocalMastraAdapter, reconcileMastraRunState } = await import('@/src/adapters/mastra-adapter');
+    const compiler = new LocalMastraAdapter({ storageSchema: ':memory:' });
+    adapters.push(compiler);
+    const compiled = await compiler.compile(user.id, source, assignmentFor(source), [], 'run_jsonb-order');
+    if (!compiled.run) throw new Error(compiled.errors.join(' '));
+    function reorder(value: unknown): unknown {
+      if (Array.isArray(value)) return value.map(reorder);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reorder(item)]));
+    }
+    const snapshot = reorder(JSON.parse(JSON.stringify(compiled.run))) as typeof compiled.run;
+    expect(JSON.stringify(snapshot.events)).not.toBe(JSON.stringify(compiled.run.events));
+    expect(reconcileMastraRunState(snapshot, compiled.run)).toEqual(compiled.run);
+    snapshot.events[0].message = 'Actually changed event';
+    expect(() => reconcileMastraRunState(snapshot, compiled.run!)).toThrow('journals have diverged');
+  });
+
+  it('restores a gate failed by the old JSON comparison without redoing completed tasks', async () => {
+    const { user, repository } = await userAndRepository();
+    const source = graph('approval');
+    const executed: string[] = [];
+    const executor: NodeTaskExecutor = { execute: async ({ node }) => {
+      executed.push(node.id);
+      if (node.id === 'start') return { output: { brief: 'requirements' } };
+      if (node.id === 'prepare') return { output: { draft: 'keep this result' } };
+      return { output: { result: 'approved' } };
+    } };
+    const storageSchema = `test_${path.basename(directory).replace(/\W/g, '_')}_gate_repair`;
+    const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
+    const first = new LocalMastraAdapter({ executor, store: repository, storageSchema });
+    adapters.push(first);
+    const compiled = await first.compile(user.id, source, assignmentFor(source), [], 'run_old-gate-repair');
+    if (!compiled.run || !compiled.registration) throw new Error(compiled.errors.join(' '));
+    await first.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: compiled.run });
+    const waiting = await repository.read(user.id, compiled.run.id);
+    if (!waiting) throw new Error('Missing paused run.');
+    const runtime = (first as unknown as { persistentRuntime: Mastra }).persistentRuntime;
+    const workflows = await runtime.getStorage()?.getStore('workflows');
+    const snapshot = await workflows?.loadWorkflowSnapshot({ workflowName: compiled.registration.registrationKey, runId: waiting.id });
+    if (!snapshot || !workflows) throw new Error('Missing engine checkpoint.');
+    const failure = { name: 'Error', message: 'Mastra snapshot and durable run event journals have diverged.' };
+    snapshot.status = 'failed'; snapshot.error = failure; snapshot.suspendedPaths = {};
+    snapshot.context[compiled.registration.runnerStepId] = { ...snapshot.context[compiled.registration.runnerStepId], status: 'failed', endedAt: Date.now(), error: failure, payload: { userId: user.id, run: waiting } };
+    await workflows.persistWorkflowSnapshot({ workflowName: compiled.registration.registrationKey, runId: waiting.id, resourceId: user.id, snapshot });
+    const second = new LocalMastraAdapter({ executor, store: repository, storageSchema });
+    adapters.push(second);
+    const result = await second.resume(user.id, waiting.id, { nodeId: 'approve', approvalId: waiting.approvalRecords[0].id, keyword: 'SHIP', actor: { id: user.id, name: user.name, role: user.role } }) as { status: string };
+    expect(result.status).toBe('success');
+    expect(executed).toEqual(['start', 'prepare', 'success']);
+    const completed = await repository.read(user.id, waiting.id);
+    expect(completed?.status).toBe('completed');
+    expect(completed?.approvalRecords).toHaveLength(1);
+    expect(completed?.nodeRuns.find((node) => node.nodeId === 'prepare')).toMatchObject({ attempt: 1, output: { draft: 'keep this result' } });
+  });
+
+  it('continues an exhausted failure after a human gate without repeating prior steps or approval', async () => {
+    const { user, repository } = await userAndRepository();
+    const source = graph('approval');
+    source.nodes.splice(4, 0, { id: 'generate', name: 'Generate screens', type: 'agent', prompt: 'Generate.', skillIds: [], inputKeys: ['decision'], outputKeys: ['images'], retryLimit: 0, requiresApproval: false });
+    source.edges.find((edge) => edge.from === 'approve' && edge.condition === 'SHIP')!.to = 'generate';
+    source.edges.push({ from: 'generate', to: 'success' });
+    let fail = true;
+    const executed: string[] = [];
+    const executor: NodeTaskExecutor = { execute: async ({ node }) => {
+      executed.push(node.id);
+      if (node.id === 'start') return { output: { brief: 'requirements' } };
+      if (node.id === 'prepare') return { output: { draft: 'approved concept' } };
+      if (node.id === 'generate') {
+        if (fail) throw new Error('Image generation timed out.');
+        return { output: { images: ['generated-screen.png'] } };
+      }
+      return { output: { result: 'approved' } };
+    } };
+    const storageSchema = `test_${path.basename(directory).replace(/\W/g, '_')}_retry_failed`;
+    const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
+    const first = new LocalMastraAdapter({ executor, store: repository, storageSchema });
+    adapters.push(first);
+    const compiled = await first.compile(user.id, source, assignmentFor(source), [], 'run_retry-approved-work');
+    if (!compiled.run || !compiled.registration) throw new Error(compiled.errors.join(' '));
+    await first.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: compiled.run });
+    const paused = await repository.read(user.id, compiled.run.id);
+    if (!paused) throw new Error('Gate state missing.');
+    await first.resume(user.id, paused.id, { nodeId: 'approve', approvalId: paused.approvalRecords[0].id, keyword: 'SHIP', actor: { id: user.id, name: user.name, role: user.role } });
+    const failed = await repository.read(user.id, paused.id);
+    expect(failed?.status).toBe('failed');
+    if (!failed) throw new Error('Failed run missing.');
+    const { retryFailedNode } = await import('@/src/domain/runtime-engine');
+    const ready = retryFailedNode(failed).run;
+    await repository.upsert(user.id, ready);
+    await first.close();
+    const second = new LocalMastraAdapter({ executor, store: repository, storageSchema });
+    adapters.push(second); fail = false;
+    await second.start(compiled.registration.registrationKey, ready.id, { userId: user.id, run: ready });
+    const completed = await repository.read(user.id, ready.id);
+    expect(completed?.status).toBe('completed');
+    expect(completed?.approvalRecords).toEqual(failed.approvalRecords);
+    expect(completed?.events.slice(0, failed.events.length)).toEqual(failed.events);
+    expect(completed?.nodeRuns.find((node) => node.nodeId === 'prepare')).toEqual(failed.nodeRuns.find((node) => node.nodeId === 'prepare'));
+    expect(executed).toEqual(['start', 'prepare', 'generate', 'generate', 'success']);
   });
 });

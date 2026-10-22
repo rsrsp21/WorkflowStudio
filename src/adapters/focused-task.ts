@@ -1,5 +1,8 @@
 import type { CodexFocusedTaskRequest, CodexFocusedTaskResult, CodexFocusedTaskTrace } from './codex-adapter';
 import { assertRuntimeWorkspaceBoundary, resolveArtifactPath } from '@/src/domain/workspace-boundary';
+import { createProjectDeliverables, loadArtifactSourceRoots } from '@/scripts/project-deliverables.cjs';
+import { studioPaths } from '@/scripts/studio-home.cjs';
+import path from 'node:path';
 
 interface RawFocusedTaskResponse {
   outputs?: unknown;
@@ -28,6 +31,10 @@ export function buildFocusedTaskPrompt(request: CodexFocusedTaskRequest): string
     'You are executing exactly one approved Workflow Studio node.',
     'Perform only the focused node instructions below. Do not request, reconstruct, or use the original workflow planning prompt.',
     'Operate only inside the supplied workspace and harness boundaries. Never broaden permissions or perform an action that requires an unavailable approval.',
+    'The assigned project root is the working directory for every task. Edit existing project files in place when requested; preserve unrelated files. Resolve relative paths from this project root, never from the application install folder or your private runtime home.',
+    'For every file you create or modify, return its real path and a useful label in artifacts, even when requiredArtifactLabels is empty. Verify that each reported file exists. The artifacts array is the explicit file manifest; filenames mentioned only in prose or output fields are not delivered files. For tool-produced files, report exact paths in this manifest and outputs. Files outside the project can be delivered only from source folders explicitly configured by the local runtime operator. Do not invent file paths or claim that a file was saved without creating it.',
+    'Verify each artifact identity against its actual content and declared purpose. Never assign filenames or IDs from directory enumeration order, modification times, or an assumed tool-result ordering. Maintain an explicit source-to-deliverable mapping as files are produced. Report mismatches precisely; preserve existing files and do not regenerate unrelated deliverables.',
+    boundary.writeAllowed ? 'Project writes are approved for this step. Prefer creating and editing files directly in the assigned project. Declared files from approved external artifact sources are copied under artifacts/<run>/<node>/ inside this project; preserve the returned project paths in later steps.' : 'This step is read-only. Do not edit project files or generate deliverables that require project writes. Report an actionable permission blocker if the requested work requires writing.',
     'Use the selected skill instructions when they apply to this node. Do not invoke or invent unselected skills.',
     'Evaluate skill validation criteria only within the current node instructions, declared inputs, and required outputs/artifacts. Workflow completion criteria and checks for downstream deliverables or later human approvals are not prerequisites for this node unless its instructions or declared inputs explicitly require them. For shared skills, apply only the criteria for the current node.',
     installedSkillInvocations.length ? `Invoke the selected installed Codex skills for this focused stage: ${installedSkillInvocations.join(' ')}.` : '',
@@ -40,6 +47,13 @@ export function buildFocusedTaskPrompt(request: CodexFocusedTaskRequest): string
     request.approvedAdaptations?.length ? `Human-approved improvements from earlier runs. Apply these only to this node and within the current workflow constraints:\n${JSON.stringify(request.approvedAdaptations, null, 2)}` : '',
     `Workspace and harness:\n${JSON.stringify({ ...boundary, harness: request.harness }, null, 2)}`
   ].filter(Boolean).join('\n\n');
+}
+
+export async function prepareFocusedTaskArtifacts(request: CodexFocusedTaskRequest) {
+  const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
+  return createProjectDeliverables({ rootPath: boundary.rootPath, writeAllowed: boundary.writeAllowed,
+    approvedSourceRoots: await loadArtifactSourceRoots(path.join(studioPaths().home, 'runtime', 'artifact-sources.json')), inputs: request.input,
+    trace: expectedTrace(request), attempt: request.attempt, iteration: request.iteration });
 }
 
 function plainObject(value: unknown): value is Record<string, unknown> {

@@ -72,6 +72,24 @@ npm run runtime:connect -- --home "C:\Users\you\WorkflowStudio" --server "https:
 
 Existing checkout data, projects, and global skills are not moved automatically. The new app home starts separately. Back up the old app data before explicitly migrating it; project paths outside the new projects folder cannot execute.
 
+## Project files and deliverables
+
+Every execution step uses its assigned project folder as its working directory. File-editing steps edit existing files in place; all file-producing steps must report their actual created or modified files in the explicit `artifacts` manifest. The runtime verifies reported files before accepting the step result. It does not guess artifacts from output field names, filenames in prose, or file extensions. Analysis-only steps may return structured results without creating files.
+
+Declared files already inside the project stay in place. Declared files from approved external tool-output folders are copied into `artifacts/<run>/<node>/attempt-<attempt>-iteration-<iteration>/` inside the project. Output references are rewritten to those project paths so later steps use the delivered files. All regular file types, including extensionless files, use the same delivery mechanism. Only files newly created/changed during the task or explicitly supplied as task inputs can be exported. Arbitrary private files, missing files, and paths escaping approved folders are rejected. Existing files are not overwritten by this export operation.
+
+External sources are disabled by default. The local runtime operator may authorize narrowly scoped tool-output folders in `<Workflow Studio folder>/runtime/artifact-sources.json`:
+
+```json
+{
+  "roots": ["C:/Tools/MyTool/outputs", "C:/Tools/AnotherTool/exports"]
+}
+```
+
+Use actual absolute tool-output directories on the runtime computer, not filesystem roots, a whole user profile, or credential/configuration folders. No particular tool, cache location, workflow name, or file extension is pre-authorized in code. The configuration is read locally by both direct execution and the companion; the model and remote job payload cannot choose export roots. If a tool cannot save directly in the project, configure its output folder explicitly. Without that configuration, outside-project delivery fails with a boundary error rather than silently broadening access. Limits are 20 configured source folders, 10,000 inspected source files, depth 16, 50 delivered files per step, and 100 MiB per exported file / 250 MiB per step.
+
+Project writes still require an approved workspace-write assignment. Read-only steps do not gain write access through artifact delivery. Restart a source-based companion after updating these scripts, when no task is active, or rebuild the companion package. Already completed tasks are not retroactively exported.
+
 ## Two different approval layers
 
 Workflow Studio keeps two decisions separate:
@@ -111,6 +129,12 @@ CODEX_RUNTIME_MODE=local
 ```
 
 ## Execution settings
+
+### User-controlled quality revisions
+
+Creation examples request one quality review per attempt, followed by a human decision before discretionary revisions. UI consistency review is advisory: present the generated screens and material findings, then let the user continue with recorded tradeoffs, revise selected screens, or stop. Cosmetic differences do not automatically trigger regeneration. Mandatory file, contract, permission, security, and compliance checks still apply.
+
+At a human gate whose revision route enters an exhausted bounded loop, revision is unavailable until the user explicitly increases the loop limit in execution settings. Continue and stop remain available; an exhausted revision request is rejected without failing or changing the waiting run. These creation defaults apply to newly generated or regenerated definitions. Existing approved definitions and compiled runs retain their original graph; review and approve a new version to replace automatic quality loops with human gates.
 
 Execution model settings are separate from the model used to create a workflow. Configure model, reasoning effort, and output verbosity on the workflow graph or individual agent steps. Before starting a compiled run, use **Edit execution settings** on the run page. At an undecided human approval gate, the same editor can update the model and harness for future steps, including revision attempts. Save or discard changes before deciding the gate. The project root remains fixed; enabling workspace writes or disabling destructive-action approval requires explicit confirmation.
 
@@ -168,6 +192,14 @@ npm run runtime:connect -- --server "https://workflow-studio.example.com" --code
 The companion initiates outbound HTTPS requests. It does not require an inbound firewall port and does not publicly expose local Codex App Server.
 
 ## What remains available when the companion stops
+
+### Continuous execution and recovery
+
+After starting a run, the runner continues through ordinary steps and approved automatic retries without another click. Input and approval gates still pause for a real user decision. If an active task finishes through live events, or an already-running run page is reopened, browser-side continuation picks up the saved state. Keep the page open for client-driven continuation; this is not a guarantee of unattended execution after the browser closes.
+
+Unchosen cyclic branches are pruned by live reachability, so they cannot hold a shared terminal node pending forever. Browser and server no-progress guards reject repeated unchanged states instead of flooding the execution API. Rate-limited execution stops automatic requests, displays the retry time, and preserves completed work.
+
+For a genuine tool failure, use **Retry failed step**. For a validation that rejected existing outputs, correct the reported issues and use **Recheck corrected outputs**. Rechecking reopens that validation on the same run, preserving previous files, history, inputs, and approvals; it does not accept invalid files or automatically regenerate completed work. Human stops and cancelled runs cannot be reopened through validation recovery.
 
 Users can still sign in and view persisted workflows, assignments, approvals, run history, and monitoring data. Local project inspection, installed-skill discovery, planning, and execution remain unavailable until that user's companion reconnects.
 

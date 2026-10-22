@@ -131,6 +131,7 @@ export class PairedCodexRuntimeAdapter implements CodexAdapter {
       sandbox: boundary.sandbox,
       requireRuntimeApprovals: request.harness.requireApprovalForDestructiveActions,
       allowedTools: [...request.harness.allowedTools],
+      artifactInputs: request.input,
       serviceName: 'workflow_studio_execution',
       modelSettings: request.modelSettings,
       metadata: {

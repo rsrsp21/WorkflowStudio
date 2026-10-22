@@ -1,7 +1,8 @@
 import type { CodexAdapter, CodexEvent } from '@/src/adapters/codex-adapter';
-import { validateWorkflowGraph } from './models';
+import { unboundedWorkflowCycle, validateWorkflowGraph } from './models';
 import type { PlanningError, PlanningRequest, PlanningResponse } from './planning';
 import { attachMatchingSkills } from './skill-matching';
+import { visualReviewPolicyIssues } from './visual-review-policy';
 
 const MAX_GRAPH_REPAIR_ATTEMPTS = 2;
 
@@ -52,10 +53,23 @@ export type OrchestratedPlanningResult =
   | { ok: true; value: PlanningResponse; skillMatches: Array<{ nodeId: string; skillId: string }>; repairAttempts: number }
   | { ok: false; error: PlanningError; repairAttempts: number };
 
-function repairableGraphIssues(plan: PlanningResponse['plan']): { errors: string[]; advisories: string[] } {
+function repairableGraphIssues(plan: PlanningResponse['plan']): { errors: string[]; advisories: string[]; details: string[] } {
   const validation = validateWorkflowGraph(plan, [], undefined, { allowUnavailableSkills: true });
+  const cycle = unboundedWorkflowCycle(plan);
+  const details: string[] = [];
+  if (cycle) details.push(`Unbounded cycle path (node ids): ${cycle.join(' -> ')}. This path still exists after all bounded loop return edges are removed. Break this exact path or route its revision return through a bounded loop; adding a loop elsewhere does not bound this cycle. Keep the accepted/continue route forward-only to success and return revised candidates to the human gate before acceptance.`);
+  const pairs = new Map<string, typeof plan.edges>();
+  for (const edge of plan.edges) {
+    const key = `${edge.from}->${edge.to}`;
+    pairs.set(key, [...(pairs.get(key) ?? []), edge]);
+  }
+  for (const [pair, edges] of pairs) {
+    if (edges.length > 1) details.push(`Duplicate route ${pair} has conditions ${JSON.stringify(edges.map((edge) => edge.condition ?? ''))}. Only one edge per source/target pair is supported, even with different conditions. Preserve every intended outcome using distinct route steps or one shared decision result; update the source instructions and approval keywords consistently. Do not silently discard an outcome.`);
+  }
   return {
-    errors: validation.errors,
+    errors: [...validation.errors, ...visualReviewPolicyIssues(plan)],
+    // Diagnostics enrich the repair request without inflating the issue count.
+    details,
     advisories: validation.warnings.filter((warning) => warning.includes('only after a loop'))
   };
 }
@@ -90,8 +104,9 @@ export async function createValidatedPlanningPlan(adapter: CodexAdapter, request
       };
     }
 
-    const feedback = [...issues.errors, ...issues.advisories];
-    onEvent?.({ type: 'planning.repairing', message: `Checking and repairing ${feedback.length} graph contract issue${feedback.length === 1 ? '' : 's'} before review.` });
+    const feedback = [...issues.errors, ...issues.advisories, ...issues.details];
+    const issueCount = issues.errors.length + issues.advisories.length;
+    onEvent?.({ type: 'planning.repairing', message: `Checking and repairing ${issueCount} graph contract issue${issueCount === 1 ? '' : 's'} before review.` });
     attemptRequest = {
       ...request,
       previousPlan: plan,

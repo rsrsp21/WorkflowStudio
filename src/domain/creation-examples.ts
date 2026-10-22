@@ -28,7 +28,7 @@ export interface SkillCreationExample {
   estimatedContextTokens: number;
 }
 
-export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = [
+const WORKFLOW_EXAMPLES: WorkflowCreationExample[] = [
   {
     id: 'product-planning-delivery',
     label: 'Product planning and UI delivery',
@@ -47,7 +47,7 @@ export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = [
     objective: 'Review requirements and prepare an evidence-based, approval-ready quality assessment.',
     stages: 'Inspect requirements and supporting context\nIdentify ambiguity and missing acceptance criteria\nPropose corrections\nValidate testability and traceability\nPrepare the final review package',
     decisions: 'Is enough context available to make a finding?\nIs each requirement testable and traceable?\nAre blocking gaps resolved?',
-    approvals: 'Human approves the corrected requirements and final review summary',
+    approvals: 'Human approves the proposed corrections and final review summary; applying changes to source requirements is a separate explicitly authorized task',
     constraints: 'Do not modify source material\nCite evidence for every finding\nAsk questions instead of inventing context',
     outputs: 'Requirements review report\nTraceability matrix\nOpen questions\nApproval-ready summary'
   },
@@ -56,10 +56,10 @@ export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = [
     label: 'UI screen generation',
     name: 'UI screen generation',
     objective: 'Turn approved requirements and design guidance into a consistent set of reviewable UI screen concepts.',
-    stages: 'Inspect requirements and design guidance\nMap the screen flow and shared components\nPrepare generation prompts\nGenerate the screen set\nCheck visual and interaction consistency\nPackage screens for review',
-    decisions: 'Are requirements and design guidance complete?\nDoes each screen cover an approved user task?\nIs regeneration required for inconsistent screens?',
-    approvals: 'Human approves the visual direction before generating the complete screen set\nHuman approves the final screen package',
-    constraints: 'Use approved brand tokens and layout rules\nDo not invent unsupported product capabilities\nKeep shared components visually consistent',
+    stages: 'Inspect requirements and design guidance\nMap the screen flow and shared components\nPrepare generation prompts\nGenerate the screen set and save images in the selected project\nReview visual and interaction consistency once and report material findings\nLet the user inspect the screens and report, then continue, revise selected screens, or stop\nPackage the user-accepted screens for review',
+    decisions: 'Are requirements and design guidance complete?\nDoes each screen cover an approved user task?\nDoes the user accept the screens with the reported tradeoffs, request a targeted revision, or stop?',
+    approvals: 'Human approves the visual direction before generating the complete screen set\nAfter every consistency review, show the actual screens and findings with CONTINUE WITH SCREENS, REVISE SELECTED SCREENS, and STOP options\nOnly REVISE SELECTED SCREENS enters the bounded regeneration loop; ask which screens and changes the user wants\nHuman approves the final screen package',
+    constraints: 'Use approved brand tokens and layout rules\nDo not invent unsupported product capabilities\nCheck material differences in shared components, not pixel-perfect identity or minor cosmetic variation\nConsistency findings are advisory: never automatically regenerate screens or fail the run for subjective visual differences\nAlways allow the user to continue with existing valid screens, including when the revision budget is exhausted\nPreserve accepted screens and regenerate only the user-selected screens',
     outputs: 'Screen inventory\nGenerated UI screen images\nScreen-flow map\nVisual consistency report'
   },
   {
@@ -78,7 +78,7 @@ export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = [
     label: 'Release readiness assessment',
     name: 'Release readiness assessment',
     objective: 'Assess whether a release candidate satisfies quality, operational, security, and approval gates.',
-    stages: 'Collect release scope and evidence\nCheck test and quality gates\nReview operational readiness\nReview security and compliance status\nResolve release blockers\nPrepare the go-live package',
+    stages: 'Collect release scope and evidence\nCheck test and quality gates\nReview operational readiness\nReview security and compliance status\nDocument release blockers, proposed remediation, and evidence of any completed fixes\nPrepare the go-live recommendation package without deploying',
     decisions: 'Did every required gate pass?\nAre unresolved risks acceptable?\nIs rollback readiness sufficient?',
     approvals: 'Release owner approves the go-live recommendation',
     constraints: 'Treat missing evidence as unresolved\nKeep waivers explicit and attributable\nDo not mark a gate complete without evidence',
@@ -111,7 +111,7 @@ export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = [
     label: 'Data migration validation',
     name: 'Data migration validation',
     objective: 'Validate migration mappings, reconciliation evidence, exception handling, and rollback readiness.',
-    stages: 'Inspect source and target contracts\nValidate field mappings and transformations\nReview migration controls\nReconcile sample and aggregate results\nResolve material exceptions\nPrepare the migration decision package',
+    stages: 'Inspect source and target contracts\nValidate field mappings and transformations\nReview migration controls\nReconcile sample and aggregate results\nDocument material exceptions and recommended remediation without modifying migration data\nPrepare the migration decision package without executing migration or rollback',
     decisions: 'Are mappings complete and deterministic?\nDo reconciliation totals meet tolerance?\nIs rollback required for unresolved exceptions?',
     approvals: 'Data owner approves migration acceptance and unresolved exceptions',
     constraints: 'Do not alter production data\nMask sensitive values in evidence\nUse explicit reconciliation tolerances',
@@ -122,13 +122,20 @@ export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = [
     label: 'Architecture decision review',
     name: 'Architecture decision review',
     objective: 'Evaluate an architecture proposal against requirements, constraints, alternatives, and operational consequences.',
-    stages: 'Inspect the proposal and decision drivers\nValidate assumptions and constraints\nCompare viable alternatives\nAssess quality attributes and tradeoffs\nResolve blocking concerns\nPrepare the decision record',
+    stages: 'Inspect the proposal and decision drivers\nValidate assumptions and constraints\nCompare viable alternatives\nAssess quality attributes and tradeoffs\nPresent blocking concerns and proposed resolutions for an explicit human decision\nPrepare the decision record without implementing architecture changes',
     decisions: 'Does the proposal satisfy required quality attributes?\nWas a viable alternative omitted?\nAre operational tradeoffs acceptable?',
     approvals: 'Architecture owner approves the decision record and accepted tradeoffs',
     constraints: 'Keep facts, assumptions, and preferences separate\nUse measurable quality attributes\nRecord rejected alternatives and rationale',
     outputs: 'Architecture assessment\nAlternative comparison\nRisk and tradeoff register\nApproval-ready decision record'
   }
 ];
+
+/** Shared defaults keep every editable example explicit about review and delivery. */
+export const WORKFLOW_CREATION_EXAMPLES: WorkflowCreationExample[] = WORKFLOW_EXAMPLES.map((example) => ({
+  ...example,
+  approvals: `${example.approvals}\nFor discretionary quality revisions, show findings and artifacts to the user before any bounded revision loop. Offer continue with recorded tradeoffs, revise selected items, or stop; never automatically repeat a quality check until it passes. At the revision limit, keep continue and stop available and explain that further revisions require an explicitly increased limit.`,
+  constraints: `${example.constraints}\nUse the selected project folder for every step. Save created deliverables and edit requested files there; report real artifact paths and preserve unrelated files. Reviewing source material does not authorize changing it.\nReview quality against the approved scope once per attempt; do not invent stricter criteria or repeat unchanged checks. Human acceptance may record discretionary tradeoffs, but cannot bypass missing files, invalid output contracts, permissions, security, or mandatory compliance controls.`
+}));
 
 const SKILL_DEFAULTS = {
   source: 'Built-in example',
@@ -159,13 +166,13 @@ export const SKILL_CREATION_EXAMPLES: SkillCreationExample[] = [
     label: 'UI screen generator',
     name: 'UI screen generator',
     description: 'Generates consistent UI screen concepts from approved requirements and design guidance.',
-    instructions: 'Read the approved requirements, design system, and screen inventory before generation. Create each screen with shared component and layout rules, then inspect the generated set for visual continuity. Regenerate only screens that fail the documented consistency checks.',
+    instructions: 'Read the approved requirements, design system, and screen inventory before generation. Create each screen with shared component and layout rules and save the generated images in the selected project folder. Inspect the set once per attempt and report only material visual or interaction differences, with affected screens and suggested changes. Minor cosmetic differences are advisory, not execution failures. Present the screens and report to the human review gate. Never regenerate automatically: revise only the screens the user explicitly selects, preserve accepted screens, and let the user continue with recorded tradeoffs.',
     triggers: 'generate UI screens, create mockups, screen concepts',
     requiredContext: 'requirements document, design guidance, screen inventory',
     inputs: 'requirements, designSystem, screenInventory',
     outputs: 'screenImages, generationPrompts, consistencyReport',
-    requiredPermissions: 'workspace.read, image generation',
-    validationCriteria: 'Every requested screen is generated, Shared components remain consistent, Screens do not invent unsupported capabilities',
+    requiredPermissions: 'workspace.read, workspace.write, image generation',
+    validationCriteria: 'Every requested screen has a real saved image, Material consistency findings cite affected screens, No automatic regeneration occurs without a human revision decision, Screens do not invent unsupported capabilities',
     estimatedContextTokens: 1100
   },
   {

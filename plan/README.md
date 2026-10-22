@@ -8,6 +8,8 @@ Detailed execution tasks are organized in the [phases](./phases) folder.
 
 Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [phase2-tasks.md](./phases/phase2-tasks.md), [phase3-tasks.md](./phases/phase3-tasks.md), [phase4-tasks.md](./phases/phase4-tasks.md), [phase5-tasks.md](./phases/phase5-tasks.md), [phase6-tasks.md](./phases/phase6-tasks.md), [phase7-tasks.md](./phases/phase7-tasks.md), and [phase8-tasks.md](./phases/phase8-tasks.md).
 
+Runtime reliability follow-up is tracked in [phase9-tasks.md](./phases/phase9-tasks.md). It is planned, not implemented or qualified.
+
 ## Phase status
 
 | Phase | Status | Notes |
@@ -20,6 +22,9 @@ Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [
 | Phase 6 | Complete | Live and historical runs, cancellation/recovery, verification, exports, backup/restore, diagnostics, generic custom-gate workflows, paired local Codex action approvals, and all six Harness v2 layers are implemented and release-verified. |
 | Phase 7 | Complete | Mastra registration, execution, approvals, companion dispatch, cancellation/recovery, PostgreSQL snapshots, observability, migration, and P7-T07 through P7-T10 qualification are complete. |
 | Phase 8 | Launch baseline qualified | PostgreSQL, multi-instance coordination, organizations and RBAC, signed source-companion distribution, operations, load, and rollout qualification are implemented; parallel joins and managed integrations remain deferred expansions. |
+| Phase 9 | Planned | Single-authority run transitions, durable companion result delivery, completion reconciliation, timeout fencing, and failure-injection qualification. |
+
+Historical completion and qualification entries above describe the tested baseline, not a guarantee that arbitrary live workflows are error-free. The observed completion-handoff failure on 2026-10-22 requires the Phase 9 follow-up before claiming this reliability gap is resolved.
 
 The automated suite covers deterministic Mastra compilation, branches, retries, bounded loops, approval suspension/resumption, PostgreSQL recovery, active-snapshot reconciliation, full multi-skill execution, Mastra companion dispatch, paired-runtime ownership/action approvals, cancellation races, verification, backup, redaction, user-specific Codex skill discovery, organization tenancy, delegated review, and signed artifact verification. Phases 1–7 and the Phase 8 launch baseline are verified by lint, TypeScript, tests, companion packaging, an optimized Next.js standalone build, PostgreSQL restore comparison, multi-instance checks, load tests, and the rollout promotion gate.
 
@@ -44,6 +49,7 @@ The automated suite covers deterministic Mastra compilation, branches, retries, 
 | [Phase 6](./phase-06-live-runs-and-polish.md) | Live runs, approvals, history, recovery, and product readiness | Days 11–14 |
 | [Phase 7](./phase-07-mastra-runtime-integration.md) | Real Mastra orchestration and runtime migration | Days 15–18 |
 | [Phase 8](./phase-08-scale-collaboration-and-distribution.md) | Scale, collaboration, parallel execution, and managed distribution | Days 19–24 |
+| [Phase 9](./phase-09-runtime-state-and-completion-reliability.md) | Runtime ownership and reliable companion completion | Estimate after P9-T01 |
 
 ## Project and workflow model
 

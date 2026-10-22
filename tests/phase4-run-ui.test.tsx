@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import RunSummaryPage from '@/src/components/run-summary-page';
 import { compileWorkflowRun } from '@/src/domain/runtime';
+import { completeNode, startNextNode } from '@/src/domain/runtime-engine';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
 import { testAssignmentApproval } from './test-helpers';
@@ -23,6 +24,25 @@ function compiledRun() {
 }
 
 describe('Phase 4 compilation UI', () => {
+  it('renders terminal elapsed time from completion rather than a later metadata update', () => {
+    const { run } = compiledRun();
+    run.status = 'completed';
+    run.createdAt = '2026-10-22T12:00:00.000Z';
+    run.updatedAt = '2026-10-22T12:30:00.000Z';
+    run.events.push({ id: 'finished', sequence: run.events.length + 1, runId: run.id, type: 'run.completed', timestamp: '2026-10-22T12:01:05.000Z', message: 'Finished.' });
+    const html = renderToStaticMarkup(<RunSummaryPage run={run} />);
+    expect(html).toContain('<span>Elapsed</span><strong>1m 5s</strong>');
+    expect(html).not.toContain('<span>Elapsed</span><strong>30m 0s</strong>');
+  });
+
+  it('shows a rejected validation reason and same-run recheck instead of a generic restart instruction', () => {
+    const { run } = compiledRun();
+    const node = run.compiledWorkflow.nodes[0]; node.type = 'validation';
+    const rejected = completeNode(startNextNode(run).run, node.id, { result: 'invalid manifest' }, 'validation fails or required context is missing', undefined, { summary: 'File identities do not match their manifest entries.' }).run;
+    const html = renderToStaticMarkup(<RunSummaryPage run={rejected} />);
+    expect(html).toContain('File identities do not match their manifest entries.');
+    expect(html).toContain('Recheck corrected outputs');
+  });
   it('shows a compiled run summary with focused execution available', () => {
     const { run, planningPrompt } = compiledRun();
     const html = renderToStaticMarkup(<RunSummaryPage run={run} />);
@@ -70,7 +90,8 @@ describe('Phase 4 compilation UI', () => {
     expect(runRoute).toContain('requirePageUser()');
     expect(runRoute).toContain('await new RunRepository().read(user.id, runId)');
     expect(executionControl).toContain("'execute' | 'recover'");
-    expect(executionControl).toContain('/${endpoint}');
+    expect(executionControl).toContain('/${route}');
+    expect(executionControl).toContain("endpoint === 'revalidate' ? 'retry' : endpoint");
     expect(executionRoute).toContain('getRequestUser(request)');
     expect(executionRoute).toContain('adapter.start(executionRun.mastra.workflowId');
     expect(recoveryRoute).toContain('getRequestUser(request)');

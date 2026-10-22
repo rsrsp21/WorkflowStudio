@@ -6,6 +6,7 @@ import { CodexNodeExecutor } from '@/src/adapters/codex-node-executor';
 import { getRequestUser } from '@/src/auth/auth';
 import { nextRunnableNode, resolveNodeInput, SequentialRuntime } from '@/src/domain/runtime-engine';
 import { appendRunEvent } from '@/src/domain/runtime';
+import { executionProgressToken, NO_EXECUTION_PROGRESS } from '@/src/domain/execution-progress';
 import { evaluateLifecycleTransition } from '@/src/domain/lifecycle-policy';
 import { isWithinWorkspaceRoot } from '@/src/domain/workspace-boundary';
 import { validateProjectWorkflow } from '@/src/domain/workspace';
@@ -129,6 +130,11 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
       }
       const updated = await runs.read(user.id, runId);
       if (!updated) throw new Error('Mastra execution completed without a durable run state.');
+      if (updated.status === 'running' && !updated.runtimeWaiting && !updated.pendingInput
+        && !updated.nodeRuns.some((node) => node.status === 'running' || node.status === 'waiting-approval')
+        && executionProgressToken(updated) === executionProgressToken(executionRun)) {
+        return NextResponse.json({ run: updated, errors: [NO_EXECUTION_PROGRESS], code: 'NO_EXECUTION_PROGRESS' }, { status: 409 });
+      }
       const nodeRun = [...updated.nodeRuns].reverse().find((candidate) => candidate.status !== 'pending' && candidate.status !== 'skipped');
       return NextResponse.json({ run: updated, transition: { kind: updated.runtimeWaiting ? 'waiting-runtime' : updated.status === 'paused' ? 'waiting-approval' : updated.status === 'completed' ? 'run-completed' : updated.status === 'failed' ? 'run-failed' : 'completed', nodeRun }, engine: 'mastra' });
     }

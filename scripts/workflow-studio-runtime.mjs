@@ -1,4 +1,5 @@
 import { ensureStudioHome, assertStudioProject, studioRuntimeEnvironment, studioCodexInvocation } from './studio-home.cjs';
+import { createProjectDeliverables, loadArtifactSourceRoots } from './project-deliverables.cjs';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -384,6 +385,15 @@ export function codexRuntimePolicy(task) {
 
 async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, runtimeControl) {
   const cwd = await authorizedWorkingDirectory(task.cwd, allowedRoots);
+  const deliverables = task.serviceName === 'workflow_studio_execution' ? await createProjectDeliverables({
+    rootPath: cwd, writeAllowed: task.permission === 'workspace',
+    approvedSourceRoots: await loadArtifactSourceRoots(path.join(ensureStudioHome().home, 'runtime', 'artifact-sources.json')), inputs: task.artifactInputs ?? {},
+    trace: { runId: task.metadata.workflow_studio_run_id, taskId: task.metadata.workflow_studio_task_id,
+      nodeId: task.metadata.workflow_studio_node_id, sourcePlanId: task.metadata.workflow_studio_plan_id,
+      workflowId: task.metadata.workflow_studio_workflow_id, assignmentId: task.metadata.workflow_studio_assignment_id,
+      projectId: task.metadata.workflow_studio_project_id },
+    attempt: task.metadata.workflow_studio_attempt, iteration: task.metadata.workflow_studio_iteration
+  }) : undefined;
   let finalMessage = '';
   let streamedMessage = '';
   let threadId;
@@ -458,7 +468,7 @@ async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, r
     cancellationController.abort();
     const raw = finalMessage.trim() || streamedMessage.trim();
     if (!raw) throw new Error('Codex completed without a final structured message.');
-    return { raw, providerThreadId: threadId, account: accountResult.account };
+    return { raw: deliverables ? await deliverables.finish(raw) : raw, providerThreadId: threadId, account: accountResult.account };
   } finally { finished = true; cancellationController?.abort(); client.stop(); }
 }
 

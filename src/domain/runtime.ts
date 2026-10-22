@@ -1,4 +1,4 @@
-import { boundedLoopBackEdgeKeys, validateWorkflowGraph, type ApprovalOutcomeAction, type HarnessPolicy, type NodeType, type WorkflowApprovalOption, type WorkflowCompletionContract, type WorkflowEdge, type WorkflowPlan, type WorkflowValueType } from './models';
+import { workflowEntryNodeIds, validateWorkflowGraph, type ApprovalOutcomeAction, type HarnessPolicy, type NodeType, type WorkflowApprovalOption, type WorkflowCompletionContract, type WorkflowEdge, type WorkflowPlan, type WorkflowValueType } from './models';
 import { resolveModelSettings, validModelSettings, type ModelSettings, type ResolvedModelSettings } from './model-settings';
 import type { ProjectWorkflow, Skill, SkillVersionReference } from './workspace';
 import { assertRuntimeWorkspaceBoundary, canonicalWorkspacePath, isWithinWorkspaceRoot } from './workspace-boundary';
@@ -185,6 +185,8 @@ export interface NodeRun {
   attempt: number;
   iteration: number;
   input?: Record<string, unknown>;
+  /** Selected-path context captured before a bounded revision resets its edges. */
+  loopCarriedInput?: Record<string, unknown>;
   startedAt?: string;
   completedAt?: string;
   output?: Record<string, unknown>;
@@ -424,8 +426,6 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
   if (errors.length) return { errors: Array.from(new Set(errors)), warnings: graph.warnings };
 
   const selected = new Map(assignment.selectedSkills.map((reference) => [reference.skillId, reference]));
-  const loopBackEdges = boundedLoopBackEdgeKeys(plan);
-  const incoming = new Set(plan.edges.filter((edge) => !loopBackEdges.has(`${edge.from}->${edge.to}`)).map((edge) => edge.to));
   const timestamp = new Date().toISOString();
   const runId = requestedRunId ?? `run_${crypto.randomUUID()}`;
   const approvedRoot = canonicalWorkspacePath(assignment.rootPath);
@@ -446,7 +446,7 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
     projectId: assignment.projectId,
     rootPath: approvedRoot,
     assignmentInputs: structuredClone(assignment.inputOverrides),
-    entryNodeIds: plan.nodes.filter((node) => !incoming.has(node.id)).map((node) => node.id),
+    entryNodeIds: workflowEntryNodeIds(plan),
     nodes: plan.nodes.map((node) => ({
       id: node.id,
       name: node.name,

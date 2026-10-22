@@ -12,6 +12,7 @@
   "files": [
     "scripts/workflow-studio-runtime.mjs",
     "scripts/studio-home.cjs",
+    "scripts/project-deliverables.cjs",
     "docs/local-runtime-companion.md",
     "README.md"
   ],

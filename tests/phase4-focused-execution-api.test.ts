@@ -86,6 +86,17 @@ describe('Phase 4 focused execution API', () => {
     expect(await replayResponse.json()).toMatchObject({ idempotentReplay: true, run: { id: compiled.run.id } });
     expect(requests).toHaveLength(1);
 
+    const recovery = await import('@/src/app/api/runs/[runId]/recover/route');
+    const { acquireRunExecutionLock, releaseRunExecutionLock } = await import('@/src/storage/run-execution-lock');
+    const activeLock = await acquireRunExecutionLock(user.id, compiled.run.id);
+    expect(activeLock).toBeTruthy();
+    try {
+      const recoveryResponse = await recovery.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/recover`, { method: 'POST', headers: executeHeaders }), { params: Promise.resolve({ runId: compiled.run.id }) });
+      expect(recoveryResponse.status).toBe(409);
+      expect((await recoveryResponse.json()).error).toContain('actively executing');
+      expect(requests).toHaveLength(1);
+    } finally { await releaseRunExecutionLock(user.id, compiled.run.id, activeLock!); }
+
     await stores.projectWorkflows.upsert({ ...assignment, configurationVersion: 2, permissions: { ...assignment.permissions, allowedTools: ['read-file'] }, approval: { ...assignment.approval!, configurationVersion: 2 }, updatedAt: new Date().toISOString() });
     const staleRunResponse = await route.POST(new Request(`http://localhost/api/runs/${compiled.run.id}/execute`, { method: 'POST', headers: executeHeaders, body: JSON.stringify({ idempotencyKey: 'execute-after-config-change' }) }), { params: Promise.resolve({ runId: compiled.run.id }) });
     expect(staleRunResponse.status).toBe(409);

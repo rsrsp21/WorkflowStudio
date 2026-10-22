@@ -2,6 +2,10 @@ import { appendRunEvent, type CompiledWorkflowNode, type EdgeRun, type NodeRun, 
 import { assertRuntimeWorkspaceBoundary, isWithinWorkspaceRoot, resolveArtifactPath } from './workspace-boundary';
 import { executionHarness, executionModelSettings } from './run-execution-settings';
 import { isRuntimeUnavailable } from './runtime-unavailable';
+import { failedStepForRetry } from './failed-step-retry';
+import { revisionBudgetBlocker } from './approval-revision-budget';
+import { workflowEntryNodeIds } from './models';
+import { rejectedValidationForRecheck } from './rejected-validation';
 
 export interface FocusedNodeTask {
   runId: string;
@@ -155,20 +159,26 @@ function activeAncestorIds(run: WorkflowRun, nodeId: string) {
   return ancestors;
 }
 
-export function resolveNodeInput(run: WorkflowRun, nodeId: string): Record<string, unknown> {
-  const node = nodeDefinition(run, nodeId);
+function availableNodeValues(run: WorkflowRun, nodeId: string): Map<string, unknown> {
   const ancestors = activeAncestorIds(run, nodeId);
   const available = new Map<string, unknown>([...Object.entries(run.compiledWorkflow.assignmentInputs ?? {}), ...Object.entries(run.runtimeInputs ?? {})]);
   const producers = run.compiledWorkflow.nodes.flatMap((compiledNode, order) => {
     if (!ancestors.has(compiledNode.id)) return [];
     const state = nodeState(run, compiledNode.id);
-    return state.output ? [{ state, order }] : [];
+    return state.output || state.loopCarriedInput ? [{ state, order }] : [];
   }).sort((left, right) => left.state.iteration - right.state.iteration
     || (left.state.completedAt ?? '').localeCompare(right.state.completedAt ?? '')
     || left.order - right.order);
   for (const producer of producers) {
+    for (const [key, value] of Object.entries(producer.state.loopCarriedInput ?? {})) available.set(key, value);
     for (const [key, value] of Object.entries(producer.state.output ?? {})) available.set(key, value);
   }
+  return available;
+}
+
+export function resolveNodeInput(run: WorkflowRun, nodeId: string): Record<string, unknown> {
+  const node = nodeDefinition(run, nodeId);
+  const available = availableNodeValues(run, nodeId);
   const input: Record<string, unknown> = {};
   for (const key of node.inputKeys) if (available.has(key)) input[key] = available.get(key);
   return input;
@@ -182,17 +192,27 @@ function dependenciesResolved(run: WorkflowRun, nodeId: string) {
 }
 
 function rejectSkippedPaths(run: WorkflowRun) {
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const state of run.nodeRuns) {
-      if (state.status !== 'pending') continue;
-      const edges = incoming(run, state.nodeId);
-      if (!edges.length || edges.some((edge) => edge.status === 'pending' || edge.status === 'selected')) continue;
-      state.status = 'skipped';
-      for (const edge of outgoing(run, state.nodeId)) if (edge.status === 'pending') edge.status = 'rejected';
-      changed = true;
+  // Incoming-edge counting cannot prune an unchosen cycle: its nodes keep
+  // each other pending forever. Follow only paths that can still execute.
+  const reachable = new Set<string>();
+  const queue = workflowEntryNodeIds(run.compiledWorkflow);
+  for (const edge of run.edgeRuns) {
+    const from = nodeState(run, edge.from);
+    if (edge.status === 'selected' && nodeDefinition(run, edge.from).type === 'loop' && from.iteration > 0) queue.push(edge.to);
+  }
+  while (queue.length) {
+    const id = queue.shift()!;
+    if (reachable.has(id) || nodeState(run, id).status === 'skipped') continue;
+    reachable.add(id);
+    const state = nodeState(run, id);
+    for (const edge of outgoing(run, id)) {
+      if (edge.status === 'selected' || (edge.status === 'pending' && !finishedNodeStatuses.has(state.status))) queue.push(edge.to);
     }
+  }
+  for (const state of run.nodeRuns) {
+    if (state.status !== 'pending' || reachable.has(state.nodeId)) continue;
+    state.status = 'skipped';
+    for (const edge of outgoing(run, state.nodeId)) if (edge.status === 'pending') edge.status = 'rejected';
   }
 }
 
@@ -361,6 +381,8 @@ function resetLoop(run: WorkflowRun, triggeringEdge: EdgeRun, timestamp: string)
     return 'exhausted';
   }
   run.loopIterations[loopNode.id] = currentCount + 1;
+  const loopState = nodeState(run, loopNode.id);
+  loopState.loopCarriedInput = Object.fromEntries(availableNodeValues(run, loopNode.id));
 
   const cycleIds = new Set(path);
   const reopenedIds = new Set(cycleIds);
@@ -495,6 +517,53 @@ export function failNode(source: WorkflowRun, nodeId: string, error: string, tim
   return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'run-failed' };
 }
 
+export function recheckRejectedValidation(source: WorkflowRun, timestamp = new Date().toISOString()): RuntimeTransition {
+  const validation = rejectedValidationForRecheck(source);
+  if (!validation) throw new Error('This run has no rejected validation that can be rechecked.');
+  const run = copyRun(source);
+  const state = nodeState(run, validation.nodeId);
+  const failureIds = new Set(run.edgeRuns.filter((edge) => edge.from === state.nodeId && edge.status === 'selected').map((edge) => edge.to));
+  for (const candidate of run.nodeRuns) {
+    if (candidate.status === 'skipped' || failureIds.has(candidate.nodeId) || candidate.nodeId === state.nodeId) {
+      candidate.status = 'pending'; candidate.error = undefined; candidate.failureKind = undefined;
+      candidate.completedAt = undefined;
+    }
+  }
+  for (const edge of run.edgeRuns) if (nodeState(run, edge.from).status === 'pending') edge.status = 'pending';
+  rejectSkippedPaths(run);
+  run.status = 'running';
+  if (run.mastra) run.mastra = { ...run.mastra, status: 'registered', updatedAt: timestamp };
+  if (nextRunnableNode(run)?.id !== state.nodeId) throw new Error('Validation cannot be rechecked from the saved execution path.');
+  appendRunEvent(run, { type: 'node.recovered', timestamp, nodeId: state.nodeId, taskId: state.taskId,
+    message: `${nodeDefinition(run, state.nodeId).name} is ready to recheck corrected outputs. Earlier work and artifacts were preserved.`, data: { validationRecheck: true } });
+  return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
+}
+
+export function retryFailedNode(source: WorkflowRun, timestamp = new Date().toISOString()): RuntimeTransition {
+  const failure = failedStepForRetry(source);
+  if (!failure) throw new Error('This run has no retryable failed execution step.');
+  const run = copyRun(source);
+  const state = nodeState(run, failure.nodeId);
+  const reopened = new Set(run.nodeRuns.filter((node) => node.status === 'skipped').map((node) => node.nodeId));
+  reopened.add(state.nodeId);
+  for (const node of run.nodeRuns) if (reopened.has(node.nodeId)) node.status = 'pending';
+  // Recompute unexecuted branches from the preserved decisions of completed nodes.
+  for (const edge of run.edgeRuns) if (reopened.has(edge.from)) edge.status = 'pending';
+  rejectSkippedPaths(run);
+  run.status = 'running';
+  run.runtimeWaiting = undefined;
+  run.pendingInput = undefined;
+  state.completedAt = undefined;
+  state.error = undefined;
+  state.failureKind = undefined;
+  if (nextRunnableNode(run)?.id !== state.nodeId) throw new Error('The failed step cannot be retried from the saved execution path.');
+  if (run.mastra) run.mastra = { ...run.mastra, status: 'registered', updatedAt: timestamp };
+  appendRunEvent(run, { type: 'node.recovered', timestamp, nodeId: state.nodeId, taskId: state.taskId,
+    message: `${nodeDefinition(run, state.nodeId).name} is ready for a manual retry; completed steps and approvals were preserved.`,
+    data: { manualRetry: true, previousAttempt: state.attempt, previousError: failure.error } });
+  return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
+}
+
 export function recoverInterruptedRun(source: WorkflowRun, timestamp = new Date().toISOString()): RuntimeTransition {
   const run = copyRun(source);
   const state = run.nodeRuns.find((node) => node.status === 'running');
@@ -556,6 +625,10 @@ export function decideRuntimeApproval(source: WorkflowRun, nodeId: string, decis
   if (!actor.id.trim() || !actor.name.trim() || !actor.role.trim()) throw new Error('Approval actor identity is required.');
   const note = feedback.trim();
   if (decision !== 'approved' && !note) throw new Error('Feedback is required when rejecting or requesting revision.');
+  if (decision === 'revision-requested') {
+    const blocker = revisionBudgetBlocker(source, nodeId);
+    if (blocker) throw new Error(blocker);
+  }
   const run = copyRun(source);
   const { approval } = pendingApproval(run, nodeId);
   if (approval.decision) throw new Error('This approval request already has a decision. Resume it to continue.');
@@ -578,6 +651,10 @@ export function decideRuntimeApprovalByKeyword(source: WorkflowRun, nodeId: stri
   const node = nodeDefinition(run, nodeId);
   const option = node.approvalOptions?.find((candidate) => candidate.keyword.trim().toLowerCase() === normalizedKeyword);
   if (!option) throw new Error(`Approval keyword is not configured for ${node.name}: ${keyword}.`);
+  if (option.action === 'revise') {
+    const blocker = revisionBudgetBlocker(source, nodeId, option.keyword);
+    if (blocker) throw new Error(blocker);
+  }
   const note = feedback.trim();
   if (option.action !== 'continue' && !note) throw new Error('Feedback is required when revising or stopping a workflow.');
   const { approval } = pendingApproval(run, nodeId);

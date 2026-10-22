@@ -310,9 +310,19 @@ function pathExists(from: string, to: string, edges: WorkflowEdge[], excluded?: 
   return false;
 }
 
-export function boundedLoopBackEdgeKeys(plan: Pick<WorkflowPlan, 'nodes' | 'edges'>): Set<string> {
+export function boundedLoopBackEdgeKeys(plan: { nodes: Array<Pick<WorkflowNode, 'id' | 'type'>>; edges: WorkflowEdge[] }): Set<string> {
   const nodes = new Map(plan.nodes.map((node) => [node.id, node]));
   return new Set(plan.edges.filter((edge) => nodes.get(edge.from)?.type === 'loop' && pathExists(edge.to, edge.from, plan.edges, edge)).map(edgeKey));
+}
+
+/** Cutting bounded edges must not turn a revision-only branch into a new start. */
+export function workflowEntryNodeIds(plan: { nodes: Array<Pick<WorkflowNode, 'id' | 'type'>>; edges: WorkflowEdge[] }): string[] {
+  const bounded = boundedLoopBackEdgeKeys(plan);
+  const incoming = new Set(plan.edges.filter((edge) => !bounded.has(edgeKey(edge))).map((edge) => edge.to));
+  const candidates = plan.nodes.filter((node) => !incoming.has(node.id)).map((node) => node.id);
+  return candidates.filter((id, index) => !candidates.some((other, otherIndex) => other !== id
+    && pathExists(other, id, plan.edges)
+    && (!pathExists(id, other, plan.edges) || otherIndex < index)));
 }
 
 export function workflowExternalInputKeys(plan: Pick<WorkflowPlan, 'nodes'>): string[] {
@@ -324,9 +334,10 @@ export function workflowExternalInputKeys(plan: Pick<WorkflowPlan, 'nodes'>): st
   }))));
 }
 
-function hasUnboundedCycle(plan: WorkflowPlan): boolean {
+export function unboundedWorkflowCycle(plan: Pick<WorkflowPlan, 'nodes' | 'edges'>): string[] | undefined {
   const visiting = new Set<string>();
   const visited = new Set<string>();
+  const stack: string[] = [];
   const boundedEdges = boundedLoopBackEdgeKeys(plan);
   const outgoing = new Map<string, string[]>();
   for (const edge of plan.edges) {
@@ -334,15 +345,24 @@ function hasUnboundedCycle(plan: WorkflowPlan): boolean {
     outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
   }
 
-  function visit(id: string): boolean {
-    if (visiting.has(id)) return true;
-    if (visited.has(id)) return false;
+  function visit(id: string): string[] | undefined {
+    if (visiting.has(id)) return [...stack.slice(stack.indexOf(id)), id];
+    if (visited.has(id)) return undefined;
     visiting.add(id);
-    for (const target of outgoing.get(id) ?? []) if (visit(target)) return true;
+    stack.push(id);
+    for (const target of outgoing.get(id) ?? []) {
+      const cycle = visit(target);
+      if (cycle) return cycle;
+    }
+    stack.pop();
     visiting.delete(id); visited.add(id);
-    return false;
+    return undefined;
   }
-  return plan.nodes.some((node) => visit(node.id));
+  for (const node of plan.nodes) {
+    const cycle = visit(node.id);
+    if (cycle) return cycle;
+  }
+  return undefined;
 }
 
 export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], assignment?: ProjectWorkflow, options: GraphValidationOptions = {}): GraphValidationResult {
@@ -358,7 +378,6 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     for (const label of plan.completionContract.requiredArtifacts) if (!declaredArtifacts.has(label.trim().toLowerCase())) errors.push(`Completion contract references an undeclared artifact: ${label}.`);
   }
 
-  const incoming = new Map(plan.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(plan.nodes.map((node) => [node.id, 0]));
   const loopBackEdges = boundedLoopBackEdgeKeys(plan);
   const forwardEdges = plan.edges.filter((edge) => !loopBackEdges.has(edgeKey(edge)));
@@ -384,11 +403,11 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     if (edge.from === edge.to) errors.push(`Self connection is not allowed: ${edge.from}.`);
     if (edgeKeys.has(key)) errors.push(`Connection is duplicated: ${key}.`);
     edgeKeys.add(key);
-    if (!loopBackEdges.has(key)) incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
     outgoing.set(edge.from, (outgoing.get(edge.from) ?? 0) + 1);
   }
 
-  const entries = plan.nodes.filter((node) => (incoming.get(node.id) ?? 0) === 0).map((node) => node.id);
+  const entries = workflowEntryNodeIds(plan);
+  const initialPath = reachableFrom(entries, forwardEdges);
   if (!entries.length && plan.nodes.length) errors.push('Graph has no entry node.');
   if (entries.length > 1) warnings.push(`Graph has ${entries.length} entry nodes; confirm that parallel starts are intentional.`);
   const reachable = entries.length ? reachableFrom(entries, plan.edges) : new Set<string>();
@@ -408,12 +427,19 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     }
     const availableInputs = new Set(plan.nodes.filter((candidate) => ancestors.has(candidate.id)).flatMap((candidate) => candidate.outputKeys));
     const carriedInputs = new Set<string>();
+    const initializedCarriedInputs = new Set<string>();
     const conditionallyCarriedInputs = new Set<string>();
     for (const edge of plan.edges.filter((candidate) => loopBackEdges.has(edgeKey(candidate)))) {
       if (edge.to !== node.id && !pathExists(edge.to, node.id, forwardEdges)) continue;
       const cycleReachable = reachableFrom([edge.to], forwardEdges);
+      if (!initialPath.has(node.id)) {
+        for (const output of plan.nodes.filter((candidate) => initialPath.has(candidate.id) && pathExists(candidate.id, edge.from, forwardEdges)).flatMap((candidate) => candidate.outputKeys)) initializedCarriedInputs.add(output);
+      }
       const valuesEnteringLoop = plan.nodes
-        .filter((candidate) => candidate.id === edge.to || pathExists(candidate.id, edge.to, forwardEdges))
+        .filter((candidate) => candidate.id === edge.to || pathExists(candidate.id, edge.to, forwardEdges)
+          // Context produced on the initial path remains available when the
+          // loop enters a revision-only branch for the first time.
+          || (initialPath.has(candidate.id) && pathExists(candidate.id, edge.from, forwardEdges)))
         .flatMap((candidate) => candidate.outputKeys);
       for (const output of valuesEnteringLoop) carriedInputs.add(output);
       for (const output of plan.nodes.filter((candidate) => cycleReachable.has(candidate.id) && pathExists(candidate.id, edge.from, forwardEdges)).flatMap((candidate) => candidate.outputKeys)) {
@@ -423,12 +449,12 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
     }
     for (const inputKey of node.inputKeys) {
       if (!availableInputs.has(inputKey) && !externalInputs.has(inputKey) && !carriedInputs.has(inputKey)) errors.push(`Node ${node.name} is missing input: ${inputKey}.`);
-      else if (!availableInputs.has(inputKey) && conditionallyCarriedInputs.has(inputKey)) warnings.push(`Node ${node.name} receives ${inputKey} only after a loop; its instructions must handle the value being absent on the first pass.`);
+      else if (!availableInputs.has(inputKey) && !initializedCarriedInputs.has(inputKey) && conditionallyCarriedInputs.has(inputKey)) warnings.push(`Node ${node.name} receives ${inputKey} only after a loop; its instructions must handle the value being absent on the first pass.`);
     }
   }
   if (entries.length && !plan.nodes.some((node) => node.type === 'success' && reachable.has(node.id))) errors.push('Graph needs a reachable success node.');
   if (entries.length && !plan.nodes.some((node) => node.type === 'failure' && reachable.has(node.id))) errors.push('Graph needs a reachable failure node.');
-  if (hasUnboundedCycle(plan)) errors.push('Graph contains a cycle outside a bounded loop node.');
+  if (unboundedWorkflowCycle(plan)) errors.push('Graph contains a cycle outside a bounded loop node.');
 
   const selectedReferences = assignment?.selectedSkills ?? [];
   const selectedIds = new Set(selectedReferences.map((reference) => reference.skillId));

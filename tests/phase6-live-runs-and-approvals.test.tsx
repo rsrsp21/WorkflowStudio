@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import RunSummaryPage from '@/src/components/run-summary-page';
 import type { WorkflowPlan } from '@/src/domain/models';
 import { compileWorkflowRun } from '@/src/domain/runtime';
-import { completeNode, decideRuntimeApproval, resumeRuntimeApproval, startNextNode } from '@/src/domain/runtime-engine';
+import { completeNode, decideRuntimeApproval, decideRuntimeApprovalByKeyword, resumeRuntimeApproval, startNextNode } from '@/src/domain/runtime-engine';
 import { createProject, createProjectWorkflow, createWorkflow } from '@/src/domain/workspace';
 import { testAssignmentApproval } from './test-helpers';
+import { updateRunExecutionSettings } from '@/src/domain/run-execution-settings';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
@@ -53,6 +54,24 @@ function waitingRun() {
 }
 
 describe('Phase 6 live runs and runtime approvals', () => {
+  it('keeps the human gate open at the revision limit and allows continuing with accepted tradeoffs', () => {
+    const waiting = waitingRun();
+    waiting.loopIterations.revise = 2;
+    const before = structuredClone(waiting);
+    expect(() => decideRuntimeApproval(waiting, 'approve', 'revision-requested', actor, 'One more revision')).toThrow('revision limit');
+    expect(waiting).toEqual(before);
+    expect(waiting.status).toBe('paused');
+    const accepted = decideRuntimeApproval(waiting, 'approve', 'approved', actor, 'Accept current results with recorded tradeoffs');
+    expect(resumeRuntimeApproval(accepted, 'approve', actor).nodeRuns.find((node) => node.nodeId === 'success')?.status).toBe('pending');
+
+    const gate = waiting.compiledWorkflow.nodes.find((node) => node.id === 'approve')!;
+    gate.approvalOptions = [{ id: 'continue', label: 'Continue', keyword: 'approved', action: 'continue' }, { id: 'revise', label: 'Revise', keyword: 'revision requested', action: 'revise' }, { id: 'stop', label: 'Stop', keyword: 'rejected', action: 'stop' }];
+    expect(() => decideRuntimeApprovalByKeyword(waiting, 'approve', 'revision requested', actor, 'Revise')).toThrow('revision limit');
+    expect(decideRuntimeApprovalByKeyword(waiting, 'approve', 'approved', actor).approvalRecords.at(-1)?.decision).toBe('approved');
+    expect(decideRuntimeApprovalByKeyword(waiting, 'approve', 'rejected', actor, 'Stop here').approvalRecords.at(-1)?.decision).toBe('rejected');
+    const extended = updateRunExecutionSettings(waiting, { modelSettings: {}, harness: { ...waiting.compiledWorkflow.harness, maxLoopIterations: 3 } }, actor, 0);
+    expect(decideRuntimeApprovalByKeyword(extended, 'approve', 'revision requested', actor, 'Only revise selected items').approvalRecords.at(-1)?.decision).toBe('revision-requested');
+  });
   it('snapshots planning context and separate definition and assignment approvals', () => {
     const run = approvalRun();
     expect(run.lifecycleContext).toMatchObject({

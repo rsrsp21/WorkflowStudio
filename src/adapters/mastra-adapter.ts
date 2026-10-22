@@ -12,6 +12,7 @@ import {
   type NodeTaskExecutor, type RunStateStore, type RuntimeApprovalActor
 } from '@/src/domain/runtime-engine';
 import { RunRepository } from '@/src/storage/run-repository';
+import { requestFingerprint } from '@/src/server/request-fingerprint';
 import type { ProjectWorkflow, Skill } from '@/src/domain/workspace';
 
 export const MASTRA_ENGINE = 'mastra' as const;
@@ -219,7 +220,8 @@ export function reconcileMastraRunState(snapshotRun: WorkflowRun, durableRun: Wo
   if (durableRun.id !== snapshotRun.id || durableRun.userId !== snapshotRun.userId || durableRun.mastra?.definitionFingerprint !== snapshotRun.mastra?.definitionFingerprint) {
     throw new Error('Mastra snapshot correlation does not match the durable Workflow Studio run.');
   }
-  const sharedEventsMatch = snapshotRun.events.every((event, index) => JSON.stringify(durableRun.events[index]) === JSON.stringify(event));
+  const sharedEventsMatch = snapshotRun.events.slice(0, Math.min(snapshotRun.events.length, durableRun.events.length))
+    .every((event, index) => requestFingerprint(durableRun.events[index]) === requestFingerprint(event));
   if (!sharedEventsMatch) throw new Error('Mastra snapshot and durable run event journals have diverged.');
   return durableRun.events.length >= snapshotRun.events.length ? structuredClone(durableRun) : snapshotRun;
 }
@@ -241,6 +243,17 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
         await store.upsert(userId, correlated(run, registration, terminalStatus(run) ? (run.status === 'completed' ? 'completed' : 'failed') : 'running', resumeData.nodeId));
       }
       if (terminalStatus(run)) return { userId, run };
+      // Recreate a lost engine suspension from the durable gate without replaying completed nodes.
+      if (run.status === 'paused') {
+        const approval = run.approvalRecords.findLast((record) => !record.decision && !record.resumedAt);
+        const waiting = run.nodeRuns.find((node) => node.nodeId === approval?.nodeId && node.status === 'waiting-approval');
+        if (!approval || !waiting || run.nodeRuns.some((node) => node.status === 'running')) throw new Error('Paused run has no consistent pending approval gate.');
+        const suspendedRun = correlated(run, registration, 'suspended', approval.nodeId);
+        await store.upsert(userId, suspendedRun);
+        return await suspend({ userId, run: suspendedRun, nodeId: approval.nodeId, approvalId: approval.id,
+          allowedKeywords: run.compiledWorkflow.nodes.find((node) => node.id === approval.nodeId)?.approvalOptions?.map((option) => option.keyword) ?? [],
+          artifactIds: suspendedRun.artifacts.map((artifact) => artifact.id) });
+      }
       const transition = startNextNode(run);
       run = transition.run;
       const activeNodeId = transition.nodeRun?.nodeId;
@@ -360,7 +373,9 @@ export class LocalMastraAdapter implements MastraAdapter {
     await this.store.upsert(input.userId, initialRun);
     const workflow = this.persistentRuntime!.getWorkflow(registrationKey);
     const run = await workflow.createRun({ runId, resourceId: input.userId });
-    return await run.start({ inputData: { userId: input.userId, run: initialRun } });
+    const result = await run.start({ inputData: { userId: input.userId, run: initialRun } });
+    if (result.status === 'failed') throw new Error(result.error?.message || 'Mastra could not advance the workflow. Completed work is saved.');
+    return result;
   }
 
   async suspend(userId: string, runId: string) {
@@ -389,7 +404,19 @@ export class LocalMastraAdapter implements MastraAdapter {
     await this.initializeStorage();
     const workflow = this.persistentRuntime!.getWorkflow(registration.registrationKey);
     const mastraRun = await workflow.createRun({ runId, resourceId: userId });
-    return await mastraRun.resume({ step: registration.runnerStepId, resumeData: payload });
+    const workflowsStore = await this.persistentRuntime!.getStorage()?.getStore('workflows');
+    const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: registration.registrationKey, runId });
+    if (snapshot?.status === 'failed' && snapshot.error?.message === 'Mastra snapshot and durable run event journals have diverged.') {
+      const failedInput = snapshot.context[registration.runnerStepId]?.payload as { userId?: string; run?: WorkflowRun } | undefined;
+      if (snapshot.runId !== runId || failedInput?.userId !== userId || !failedInput.run) throw new Error('Failed gate snapshot does not match the current run.');
+      // Only repair the known JSON key-order failure when the event contents really match.
+      reconcileMastraRunState(failedInput.run, current);
+      const restored = await mastraRun.start({ inputData: { userId, run: current } });
+      if (restored.status !== 'suspended') throw new Error('The pending approval checkpoint could not be restored.');
+    }
+    const result = await mastraRun.resume({ step: registration.runnerStepId, resumeData: payload });
+    if (result.status === 'failed') throw new Error(result.error?.message || 'Mastra failed while applying the approval decision.');
+    return result;
   }
 
   async cancel(userId: string, runId: string, payload?: MastraCancellation) {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { validateWorkflowPlan, type WorkflowPlan } from '@/src/domain/models';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
 import type { CodexAdapter, CodexCliEvent, CodexFocusedTaskRequest, CodexFocusedTaskResult } from './codex-adapter';
-import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
+import { buildFocusedTaskPrompt, parseFocusedTaskMessage, prepareFocusedTaskArtifacts } from './focused-task';
 import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary';
 
 export function buildFocusedTaskCliArgs(request: CodexFocusedTaskRequest, schemaFile: string, outputFile: string): string[] {
@@ -35,6 +35,7 @@ export function buildPlanningPrompt(request: PlanningRequest): string {
   return [
     'You are the Workflow Studio planning engine.',
     'Planning only: do not execute commands, modify files, or claim that execution has started.',
+    'Workflows execute in the project selected at assignment time. For file creation or editing, declare requiredArtifacts and file validation criteria on the producing nodes and require an approved workspace-write assignment. Package real project files for review; a JSON description or private-cache path is not a completed file deliverable. Read-only analysis and API-only steps may return structured results without creating files.',
     'Return only valid JSON matching this envelope: {"plan": WorkflowPlan, "warnings": string[], "openQuestions": string[], "trace": {"planningRequestId": string, "planningThreadId": string, "planId": string}}.',
     'Preserve the planning prompt and workspace path exactly. Set the plan status to draft.',
     'Use only exact availableSkills ids when attaching an installed or published skill to plan.nodes[].skillIds. Attach every skill whose declared capability is required by that node. For example, image or UI-screen generation must include an available image-generation skill; do not replace an available capability with a made-up skill id.',
@@ -42,7 +43,11 @@ export function buildPlanningPrompt(request: PlanningRequest): string {
     'Before returning the graph, verify its data flow. Every node input must be produced by an earlier reachable node, carried by an explicit bounded loop-back path, or be a true project-assignment input that no node produces. Never require an output from a future or optional branch. Do not list optional context as a required input; either provide a default on every incoming path or describe it as optional in the node instructions. Entry-node inputs may be normalized and emitted by that same entry node.',
     'Give every output key one clear producer. For revision cycles, prefer distinct initial and revised output keys followed by one merge or selection step that emits the canonical latest value. Never make a first-pass node require data that exists only after a loop. A bounded loop may intentionally update an existing state key only when the producer steps are sequential within that revision cycle.',
     'Ensure every node is reachable, every non-terminal path continues, terminal nodes have no outgoing connections, cycles return only from bounded loop nodes, and both success and failure outcomes are reachable.',
+    'Use at most one edge per source/target pair, even when conditions differ. Keep approval acceptance paths forward-only: produce or select the candidate before its approval, then continue to success after acceptance. Revised candidates must return to approval through a bounded revision path. Verify that removing every loop-node return edge leaves no cycle; a separate bounded loop does not protect a selector/approval cycle that bypasses it.',
     'For every approval node, populate approvalOptions with clear user-facing outcomes. Each option has a unique id, label, custom keyword, and action (continue, revise, or stop). A continue or revise keyword must exactly match one outgoing edge condition. Do not assume approvals must use yes/no; preserve user-requested words such as continue, revise, regenerate, or ship. Route revision outcomes through a bounded loop node.',
+    'Quality reviews are evidence-producing steps, not autonomous perfection loops. Check the approved criteria once per attempt, distinguish material problems from cosmetic preferences, and present findings and real artifacts to a human gate before discretionary rework. In UI/screen/visual consistency flows, always route the review to a human decision with continue using the current screens, revise selected screens, and stop outcomes; never route subjective consistency findings directly to regeneration or failure. Human acceptance records tradeoffs rather than requiring pixel-perfect consistency. Preserve accepted artifacts and revise only the requested items. Missing files, invalid contracts, permission boundaries, security and mandatory compliance controls remain hard checks.',
+    'Keep the human review gate reachable after every revision, including the last permitted attempt. A revision limit restricts the revise option, not the continue or stop options. At that gate explain the remaining revision budget; require an explicit settings change to increase it. Do not enter an exhausted loop automatically or silently increase the limit.',
+    'Distinguish recoverable deliverable defects from unrecoverable failures. For repairable file naming, manifest mapping, or contract defects, include a targeted repair and revalidation route with appropriate approvals rather than requiring a complete workflow restart. Preserve valid deliverables; do not regenerate a whole set to correct labels. Never bypass a mandatory validation, invent missing evidence, or perform unapproved repairs.',
     'When the request describes product planning and UI delivery, make the graph explicitly reachable from requirements to design, technology-stack decision, frontend architecture, backend architecture, architecture diagrams, UI screens, implementation phases, and final review. Include configured approval outcomes for PROVIDE STACK, RECOMMEND STACK, COMPARE OPTIONS and DESKTOP, MOBILE, BOTH whenever those choices are requested; do not hide these decisions in node text.',
     'Set harness.adaptationEnabled to false and harness.adaptationScope to run unless the user explicitly requests opt-in improvement capture. Adaptation may only propose a future version and may never rewrite an active workflow or skill.',
     isGraphRepair ? `This is an automatic graph-contract repair pass. Correct every supplied issue in previousPlan while preserving the user intent, answered questions, stages, approvals, and expected outputs. Return a complete replacement plan, not a patch. Repair feedback:\n${request.graphRepairFeedback?.map((issue) => `- ${issue}`).join('\n')}` : isRevision ? 'This is a revision pass. Treat questionResponses as authoritative context, revise the previousPlan, and remove every resolved question. Return only genuinely unresolved or newly discovered questions. Do not repeat an answered question unchanged. Preserve all submitted questionResponses in plan.questionResponses.' : 'Ask precise open questions for any ambiguity that could materially change the graph, required skills, permissions, decisions, or outputs.',
@@ -140,6 +145,7 @@ export class CodexCliAdapter implements CodexAdapter {
 
   async runFocusedTask(request: CodexFocusedTaskRequest) {
     assertStudioProject(request.workspacePath);
+    const deliverables = await prepareFocusedTaskArtifacts(request);
     const tempDirectory = await mkdtemp(path.join(ensureStudioHome().temporary, 'workflow-studio-task-'));
     const outputFile = path.join(tempDirectory, 'last-message.txt');
     const timeoutMs = Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000);
@@ -171,7 +177,7 @@ export class CodexCliAdapter implements CodexAdapter {
         let raw: string;
         try { raw = (await readFile(outputFile, 'utf8')).trim(); } catch { await finish(new Error('Codex CLI did not produce a focused-task result.')); return; }
         try {
-          const result = parseFocusedTaskMessage(raw, request, findThreadId(stdout));
+          const result = parseFocusedTaskMessage(await deliverables.finish(raw), request, findThreadId(stdout));
           settled = true;
           await rm(tempDirectory, { recursive: true, force: true });
           resolve(result);
