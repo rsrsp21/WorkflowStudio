@@ -29,6 +29,21 @@ beforeEach(() => { hooks.refs = []; hooks.states = []; hooks.effects = []; hooks
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('automatic workflow continuation guards', () => {
+  it('hands authorized continuation to the server without another browser execute loop', async () => {
+    const authorized = { ...run('running', 1), executionRequested: true };
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ run: authorized }));
+    vi.stubGlobal('fetch', fetcher);
+    findButton(render())!();
+    await vi.waitFor(() => expect(hooks.states[0]).toBe(false));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers(); vi.stubGlobal('window', { setTimeout, clearTimeout });
+    hooks.refIndex = 0; hooks.stateIndex = 0; hooks.effects = [];
+    RunExecutionControl({ runId: 'run-client', status: 'running', serverOwned: true, active: false, interrupted: false, pending: 1, autoStartKey: 2 });
+    hooks.effects.forEach((effect) => effect());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('continues through advancing states to completion without additional clicks or route refreshes', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ run: run('running', 1) }))
       .mockResolvedValueOnce(Response.json({ run: run('running', 2) }))

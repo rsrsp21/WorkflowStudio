@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { WorkflowRun, WorkflowRunStatus } from '@/src/domain/runtime';
 import { executionProgressToken, NO_EXECUTION_PROGRESS } from '@/src/domain/execution-progress';
 
-export default function RunExecutionControl({ runId, status, active, interrupted, pending, retryable = false, recheckable = false, runtimeWaiting = false, inputRequired = false, latestError, autoStartKey = 0, onRunUpdated }: { runId: string; status: WorkflowRunStatus; active: boolean; interrupted: boolean; pending: number; retryable?: boolean; recheckable?: boolean; runtimeWaiting?: boolean; inputRequired?: boolean; latestError?: string; autoStartKey?: number; onRunUpdated?: (run: WorkflowRun) => void }) {
+export default function RunExecutionControl({ runId, status, active, interrupted, pending, retryable = false, recheckable = false, serverOwned = false, runtimeWaiting = false, inputRequired = false, latestError, autoStartKey = 0, onRunUpdated }: { runId: string; status: WorkflowRunStatus; active: boolean; interrupted: boolean; pending: number; retryable?: boolean; recheckable?: boolean; serverOwned?: boolean; runtimeWaiting?: boolean; inputRequired?: boolean; latestError?: string; autoStartKey?: number; onRunUpdated?: (run: WorkflowRun) => void }) {
   const router = useRouter();
   const [executing, setExecuting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -20,8 +20,8 @@ export default function RunExecutionControl({ runId, status, active, interrupted
   const [retryAfterUntil, setRetryAfterUntil] = useState(0);
   const [autoReconnect, setAutoReconnect] = useState(true);
   const terminal = ['completed', 'failed', 'cancelled'].includes(status);
-  const disabled = executing || active || inputRequired || terminal || status === 'paused' || pending === 0 || retryAfterUntil > 0;
-  const label = executing ? 'Running workflow…' : inputRequired ? 'Input required' : active ? 'Node running' : status === 'paused' ? 'Decision required' : status === 'completed' ? 'Run completed' : status === 'failed' ? 'Run failed' : status === 'cancelled' ? 'Run cancelled' : 'Run workflow';
+  const disabled = serverOwned && status === 'running' || executing || active || inputRequired || terminal || status === 'paused' || pending === 0 || retryAfterUntil > 0;
+  const label = executing || serverOwned && status === 'running' ? 'Running workflow…' : inputRequired ? 'Input required' : active ? 'Node running' : status === 'paused' ? 'Decision required' : status === 'completed' ? 'Run completed' : status === 'failed' ? 'Run failed' : status === 'cancelled' ? 'Run cancelled' : 'Run workflow';
 
   async function post(endpoint: 'execute' | 'recover' | 'retry' | 'revalidate') {
     const idempotencyKey = actionKeys.current[endpoint] ?? crypto.randomUUID();
@@ -66,9 +66,10 @@ export default function RunExecutionControl({ runId, status, active, interrupted
         const result = await post('execute');
         const nextRun = result.run;
         if (nextRun?.runtimeWaiting) {
-          setError('Waiting for your local runtime to reconnect. Execution will resume automatically while this page is open.');
+          setError(nextRun.executionRequested ? 'Waiting for your local runtime to reconnect. The server will resume authorized work automatically.' : 'Waiting for your local runtime to reconnect. Execution will resume automatically while this page is open.');
           break;
         }
+        if (nextRun?.executionRequested) break;
         if (!nextRun || nextRun.pendingInput || ['paused', 'completed', 'failed', 'cancelled'].includes(nextRun.status)) break;
         if (nextRun.nodeRuns.some((node) => node.status === 'running')) { continueAfterActiveNode.current = true; break; }
         if (nextRun.nodeRuns.some((node) => node.status === 'waiting-approval')) break;
@@ -127,17 +128,17 @@ export default function RunExecutionControl({ runId, status, active, interrupted
     initialContinuationChecked.current = true;
     // An already-running run was previously authorized. Reopening its page
     // should continue it, not require another click between ordinary stages.
-    if (status === 'running' && !inputRequired && !runtimeWaiting) continueAfterActiveNode.current = true;
+    if (!serverOwned && status === 'running' && !inputRequired && !runtimeWaiting) continueAfterActiveNode.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!continueAfterActiveNode.current || executing || active || runtimeWaiting || inputRequired || terminal || status === 'paused' || pending === 0) return;
+    if (serverOwned || !continueAfterActiveNode.current || executing || active || runtimeWaiting || inputRequired || terminal || status === 'paused' || pending === 0) return;
     const timer = window.setTimeout(() => { continueAfterActiveNode.current = false; void runUntilGate(); }, 0);
     return () => window.clearTimeout(timer);
     // A long-running/replayed request may finish through the live event stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, executing, runtimeWaiting, inputRequired, terminal, status, pending]);
+  }, [serverOwned, active, executing, runtimeWaiting, inputRequired, terminal, status, pending]);
 
   useEffect(() => {
     if (!retryAfterUntil) return;
@@ -146,31 +147,31 @@ export default function RunExecutionControl({ runId, status, active, interrupted
   }, [retryAfterUntil]);
 
   useEffect(() => {
-    if (!runtimeWaiting || !autoReconnect || executing || active || inputRequired || terminal || status === 'paused') return;
+    if (serverOwned || !runtimeWaiting || !autoReconnect || executing || active || inputRequired || terminal || status === 'paused') return;
     const timer = window.setTimeout(() => { void runUntilGate(); }, 15_000);
     return () => window.clearTimeout(timer);
     // Recheck availability without consuming a node attempt; stop at human/input gates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtimeWaiting, autoReconnect, executing, active, inputRequired, terminal, status]);
+  }, [serverOwned, runtimeWaiting, autoReconnect, executing, active, inputRequired, terminal, status]);
 
   useEffect(() => {
-    if (autoStartKey <= consumedAutoStart.current || active || inputRequired || terminal || status === 'paused' || pending === 0 || retryAfterUntil > Date.now()) return;
+    if (serverOwned || autoStartKey <= consumedAutoStart.current || active || inputRequired || terminal || status === 'paused' || pending === 0 || retryAfterUntil > Date.now()) return;
     const timer = window.setTimeout(() => { consumedAutoStart.current = autoStartKey; void runUntilGate(); }, 0);
     return () => window.clearTimeout(timer);
     // autoStartKey is an explicit one-shot continuation signal from a resolved gate.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoStartKey, inputRequired]);
+  }, [serverOwned, autoStartKey, inputRequired]);
 
   return <section className="execution-lock">
     <strong>{terminal ? 'Execution finished' : 'Workflow runner'}</strong>
-    {runtimeWaiting && <p role="status">Waiting for your local runtime. Automatic continuation requires this page to remain open.</p>}
-    {runtimeWaiting && autoReconnect && <button className="dash-button secondary" type="button" onClick={() => setAutoReconnect(false)}>Stop waiting automatically</button>}
-    <p>{terminal ? 'This run has reached a terminal state.' : 'Runs focused specialist stages in order and pauses automatically at a decision, blocked action, failure, or completion.'}</p>
+    {runtimeWaiting && <p role="status">{serverOwned ? 'Waiting for your local runtime. Authorized work resumes server-side after reconnecting; you may close this page.' : 'Waiting for your local runtime. Automatic continuation requires this page to remain open.'}</p>}
+    {!serverOwned && runtimeWaiting && autoReconnect && <button className="dash-button secondary" type="button" onClick={() => setAutoReconnect(false)}>Stop waiting automatically</button>}
+    <p>{terminal ? 'This run has reached a terminal state.' : 'Runs approved stages within the concurrency budget and pauses at a decision, blocked action, failure, or completion.'}</p>
     {(error || latestError) && <p className="run-execution-error" role="alert">{error || latestError}</p>}
     {recheckable && <div><p>Correct the reported validation issues in the existing outputs, then recheck this step. Generated files and earlier approvals are preserved; validation must pass before execution continues.</p><button className="dash-button primary" type="button" disabled={executing || active || retryAfterUntil > 0} onClick={() => void retry(true)}>Recheck corrected outputs</button></div>}
     {retryable && status === 'failed' && <div><p>Continue from the failed step. Completed steps, saved inputs, and approvals are kept. The failed step runs again.</p><button className="dash-button primary" type="button" disabled={executing || active || retryAfterUntil > 0} onClick={() => void retry()}>{executing ? 'Retrying failed step…' : 'Retry failed step'}</button></div>}
     {interrupted && !executing && <button className="dash-button secondary" type="button" onClick={() => void recover()}>Recover interrupted node</button>}
-    {executing && <button className="dash-button secondary" type="button" disabled={stopping} onClick={() => { stopRequested.current = true; continueAfterActiveNode.current = false; setAutoReconnect(false); setStopping(true); }}>{stopping ? 'Stopping after this stage…' : 'Stop after current stage'}</button>}
+    {executing && !serverOwned && <button className="dash-button secondary" type="button" disabled={stopping} onClick={() => { stopRequested.current = true; continueAfterActiveNode.current = false; setAutoReconnect(false); setStopping(true); }}>{stopping ? 'Stopping after this stage…' : 'Stop after current stage'}</button>}
     <button className="dash-button primary" type="button" disabled={disabled} onClick={() => void runUntilGate()}>{label}</button>
     {!terminal && <button className="dash-button danger" type="button" disabled={cancelling} onClick={() => void cancelRun()}>{cancelling ? 'Cancelling…' : 'Cancel workflow'}</button>}
   </section>;

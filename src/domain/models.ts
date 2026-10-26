@@ -3,7 +3,7 @@ import type { ProjectWorkflow, Skill } from './workspace';
 import type { ModelSettings } from './model-settings';
 import { modelSettingsErrors } from './model-settings';
 
-export type NodeType = 'agent' | 'codex' | 'tool' | 'validation' | 'approval' | 'loop' | 'success' | 'failure';
+export type NodeType = 'agent' | 'codex' | 'tool' | 'validation' | 'approval' | 'loop' | 'fork' | 'join' | 'success' | 'failure';
 export type WorkflowValueType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'null';
 export type ApprovalOutcomeAction = 'continue' | 'revise' | 'stop';
 
@@ -29,6 +29,7 @@ export interface HarnessPolicy {
   requireApprovalForDestructiveActions: boolean;
   adaptationEnabled?: boolean;
   adaptationScope?: 'run' | 'project' | 'user';
+  parallelFailureMode?: 'fail-fast' | 'collect-all';
 }
 
 export interface WorkflowNode {
@@ -46,6 +47,10 @@ export interface WorkflowNode {
   /** User-facing outcomes for an approval gate. Route conditions use the exact keyword. */
   approvalOptions?: WorkflowApprovalOption[];
   modelSettings?: ModelSettings;
+  /** A per-node downgrade, never an expansion of assignment permissions. */
+  readOnly?: boolean;
+  joinMode?: 'all' | 'quorum';
+  joinQuorum?: number;
 }
 
 export interface WorkflowEdge {
@@ -150,7 +155,7 @@ export function draftWorkflowPlan(plan: WorkflowPlan): WorkflowPlan {
 export function validateWorkflowPlan(plan: unknown): string[] {
   const value = plan as Partial<WorkflowPlan> | null;
   const errors: string[] = [];
-  const nodeTypes: NodeType[] = ['agent', 'codex', 'tool', 'validation', 'approval', 'loop', 'success', 'failure'];
+  const nodeTypes: NodeType[] = ['agent', 'codex', 'tool', 'validation', 'approval', 'loop', 'fork', 'join', 'success', 'failure'];
   const statuses: WorkflowStatus[] = ['draft', 'approved', 'running', 'paused', 'completed', 'failed'];
   if (!value || typeof value !== 'object') return ['Workflow plan must be an object.'];
   const validStringArray = (candidate: unknown): candidate is string[] => Array.isArray(candidate) && candidate.every((item) => typeof item === 'string' && item.trim());
@@ -198,6 +203,7 @@ export function validateWorkflowPlan(plan: unknown): string[] {
     if (!Array.isArray(value.harness.allowedWorkspacePaths) || value.harness.allowedWorkspacePaths.some((item) => typeof item !== 'string' || !item.trim())) errors.push('Allowed workspace paths must contain strings.');
     else if (hasDuplicates(value.harness.allowedWorkspacePaths)) errors.push('Allowed workspace paths must be unique.');
     if (typeof value.harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('Destructive-action approval policy must be a boolean.');
+    if (value.harness.parallelFailureMode !== undefined && !['fail-fast', 'collect-all'].includes(value.harness.parallelFailureMode)) errors.push('Parallel failure mode is invalid.');
     if (value.harness.adaptationEnabled !== undefined && typeof value.harness.adaptationEnabled !== 'boolean') errors.push('Harness adaptation setting must be a boolean.');
     if (value.harness.adaptationScope !== undefined && !['run', 'project', 'user'].includes(value.harness.adaptationScope)) errors.push('Harness adaptation scope is invalid.');
   }
@@ -211,6 +217,9 @@ export function validateWorkflowPlan(plan: unknown): string[] {
       else ids.add(candidate.id);
       if (typeof candidate.name !== 'string' || !candidate.name.trim()) errors.push(`Node ${candidate.id ?? index + 1} is missing a name.`);
       if (!nodeTypes.includes(candidate.type as NodeType)) errors.push(`Node ${candidate.id ?? index + 1} has an invalid type.`);
+      if (candidate.readOnly !== undefined && typeof candidate.readOnly !== 'boolean') errors.push(`Node ${candidate.id} read-only flag is invalid.`);
+      if (candidate.joinMode !== undefined && !['all', 'quorum'].includes(candidate.joinMode)) errors.push(`Node ${candidate.id} join mode is invalid.`);
+      if (candidate.joinQuorum !== undefined && (!Number.isInteger(candidate.joinQuorum) || candidate.joinQuorum < 1 || candidate.joinQuorum > 100)) errors.push(`Node ${candidate.id} quorum is invalid.`);
       if (typeof candidate.prompt !== 'string') errors.push(`Node ${candidate.id ?? index + 1} is missing a prompt.`);
       if (!validStringArray(candidate.skillIds) || !validStringArray(candidate.inputKeys) || !validStringArray(candidate.outputKeys)) errors.push(`Node ${candidate.id ?? index + 1} has invalid key or skill arrays.`);
       else if (hasDuplicates(candidate.skillIds) || hasDuplicates(candidate.inputKeys) || hasDuplicates(candidate.outputKeys)) errors.push(`Node ${candidate.id ?? index + 1} has duplicate keys or skills.`);
@@ -413,6 +422,13 @@ export function validateWorkflowGraph(plan: WorkflowPlan, skills: Skill[] = [], 
   const reachable = entries.length ? reachableFrom(entries, plan.edges) : new Set<string>();
   const externalInputs = new Set(workflowExternalInputKeys(plan));
   for (const node of plan.nodes) {
+    if (node.type === 'fork' && (node.outputKeys.length || node.requiredArtifacts?.length || node.skillIds.length || node.requiresApproval || plan.edges.some((edge) => edge.from === node.id && edge.condition?.trim()))) errors.push(`Fork ${node.name} must have unconditional routes, no outputs, files or skills, and no approval.`);
+    if (node.type === 'join') {
+      if (node.outputKeys.length !== 1 || node.skillIds.length || node.requiresApproval) errors.push(`Join ${node.name} requires one object output, no skills, and no approval.`);
+      if (node.inputKeys.length || node.requiredArtifacts?.length || plan.edges.some((edge) => edge.from === node.id && edge.condition?.trim())) errors.push(`Join ${node.name} receives branch state directly, emits no files, and requires unconditional continuation.`);
+      if (node.outputSchemas?.[node.outputKeys[0]] && node.outputSchemas[node.outputKeys[0]] !== 'object') errors.push(`Join ${node.name} output must be an object.`);
+      if (node.joinMode === 'quorum' && (node.joinQuorum ?? 1) > plan.edges.filter((edge) => edge.to === node.id).length) errors.push(`Join ${node.name} quorum exceeds its branch count.`);
+    }
     if (entries.length && !reachable.has(node.id)) errors.push(`Node is unreachable: ${node.name}.`);
     if (EXECUTABLE_NODE_TYPES.has(node.type) && !node.prompt.trim()) errors.push(`Node instructions are required: ${node.name}.`);
     if (!TERMINAL_NODE_TYPES.has(node.type) && (outgoing.get(node.id) ?? 0) === 0) errors.push(`Workflow path is incomplete after: ${node.name}.`);

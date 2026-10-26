@@ -78,7 +78,7 @@ class PooledPostgresDatabase implements AsyncDatabase {
 }
 
 class TestPostgresDatabase implements AsyncDatabase {
-  private constructor(private readonly client: { query: (sql: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; affectedRows?: number }> }) {}
+  private constructor(private readonly client: import('@electric-sql/pglite').PGlite) {}
   static async create() {
     const { PGlite } = await import('@electric-sql/pglite');
     const client = new PGlite();
@@ -90,16 +90,29 @@ class TestPostgresDatabase implements AsyncDatabase {
   async get<T extends Record<string, unknown>>(sql: string, values: DatabaseValue[] = []): Promise<T | undefined> { return (await this.all<T>(sql, values))[0]; }
   async run(sql: string, values: DatabaseValue[] = []) { const result = await this.client.query(postgresSql(sql), values); return { changes: result.affectedRows ?? result.rows.length }; }
   async transaction<T>(operation: (session: AsyncDatabaseSession) => Promise<T>) {
-    await this.client.query('BEGIN');
-    try { const result = await operation(this); await this.client.query('COMMIT'); return result; }
-    catch (error) { await this.client.query('ROLLBACK'); throw error; }
+    return this.client.transaction(async (client) => {
+      const session: AsyncDatabaseSession = {
+        all: async <R extends Record<string, unknown>>(sql: string, values: DatabaseValue[] = []) => (await client.query<R>(postgresSql(sql), values)).rows,
+        get: async <R extends Record<string, unknown>>(sql: string, values: DatabaseValue[] = []): Promise<R | undefined> => (await client.query<R>(postgresSql(sql), values)).rows[0],
+        run: async (sql: string, values: DatabaseValue[] = []) => {
+          const result = await client.query(postgresSql(sql), values);
+          return { changes: result.affectedRows ?? result.rows.length };
+        }
+      };
+      return operation(session);
+    });
   }
   async close() { await (this.client as { close?: () => Promise<void> }).close?.(); }
 }
 
 const databaseHolder = globalThis as typeof globalThis & { __workflowStudioDatabase?: Promise<AsyncDatabase> };
 export function getDatabase(): Promise<AsyncDatabase> {
-  if (!databaseHolder.__workflowStudioDatabase) databaseHolder.__workflowStudioDatabase = process.env.NODE_ENV === 'test' ? TestPostgresDatabase.create().then((database): AsyncDatabase => database) : Promise.resolve(new PooledPostgresDatabase());
+  const realTest = process.env.NODE_ENV === 'test' && process.env.WORKFLOW_STUDIO_TEST_REAL_POSTGRES === 'true';
+  if (realTest) {
+    const name = process.env.DATABASE_URL ? decodeURIComponent(new URL(process.env.DATABASE_URL).pathname.slice(1)) : process.env.PGDATABASE;
+    if (!name?.startsWith('workflow_studio_test_')) throw new Error('Real PostgreSQL qualification requires a disposable workflow_studio_test_ database, never the application database.');
+  }
+  if (!databaseHolder.__workflowStudioDatabase) databaseHolder.__workflowStudioDatabase = process.env.NODE_ENV === 'test' && !realTest ? TestPostgresDatabase.create().then((database): AsyncDatabase => database) : Promise.resolve(new PooledPostgresDatabase());
   return databaseHolder.__workflowStudioDatabase;
 }
 

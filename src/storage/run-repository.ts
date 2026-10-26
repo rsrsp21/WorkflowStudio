@@ -1,9 +1,37 @@
-import { hydrateWorkflowRun, validateWorkflowRun, type WorkflowRun } from '@/src/domain/runtime';
-import { getDatabase } from './async-database';
+import { hydrateWorkflowRun, type WorkflowRun } from '@/src/domain/runtime';
+import { prepareRunTransition, RunStateConflictError } from '@/src/domain/run-transition-service';
+import { getDatabase, type AsyncDatabaseSession } from './async-database';
+import { assertRunExecutionLease, type RunExecutionLease } from './run-execution-lock';
 
 type RunRow = { id: string; payload: string };
 
+export async function persistRunTransition(db: AsyncDatabaseSession, userId: string, proposed: WorkflowRun): Promise<WorkflowRun> {
+  const row = await db.get<{ user_id: string; payload: string }>('SELECT user_id, payload FROM runs WHERE id = ? FOR UPDATE', [proposed.id]);
+  if (row && row.user_id !== userId) throw new Error('Run owner does not match the authenticated user.');
+  const existing = row ? hydrateWorkflowRun(JSON.parse(row.payload) as WorkflowRun) : undefined;
+  const next = prepareRunTransition(userId, proposed, existing);
+  if (row) {
+    const write = await db.run('UPDATE runs SET assignment_id = ?, payload = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ? AND payload = ?',
+      [next.assignmentId, JSON.stringify(next), next.status, next.updatedAt, next.id, userId, row.payload]);
+    if (!write.changes) throw new RunStateConflictError();
+  } else {
+    await db.run('INSERT INTO runs (id, user_id, assignment_id, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [next.id, userId, next.assignmentId, JSON.stringify(next), next.status, next.createdAt, next.updatedAt]);
+  }
+  await db.run(`INSERT INTO run_reconciliation (run_id, user_id, state_revision, execution_requested, available_at)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET state_revision = excluded.state_revision,
+    execution_requested = excluded.execution_requested, available_at = excluded.available_at`,
+  [next.id, userId, next.stateRevision!, Boolean(next.executionRequested), new Date().toISOString()]);
+  await db.run("SELECT pg_notify('workflow_studio_user_events', ?)", [`run:${userId}:${next.id}`]);
+  return next;
+}
+
 export class RunRepository {
+  constructor(private readonly executionLease?: RunExecutionLease) {}
+
+  async assertExecutionOwnership(): Promise<void> {
+    if (this.executionLease) await assertRunExecutionLease(this.executionLease);
+  }
   async readAll(userId: string): Promise<WorkflowRun[]> {
     return await this.hydrateRows(userId, await (await getDatabase()).all<RunRow>('SELECT id, payload FROM runs WHERE user_id = ? ORDER BY updated_at DESC', [userId]));
   }
@@ -27,27 +55,19 @@ export class RunRepository {
 
   async upsert(userId: string, run: WorkflowRun): Promise<WorkflowRun> {
     if (run.userId !== userId) throw new Error('Run owner does not match the authenticated user.');
-    await (await getDatabase()).transaction(async (db) => {
-      const row = await db.get<{ user_id: string; payload: string }>('SELECT user_id, payload FROM runs WHERE id = ? FOR UPDATE', [run.id]);
-      if (row && row.user_id !== userId) throw new Error('Run owner does not match the authenticated user.');
-      if (row) {
-        let existing: WorkflowRun;
-        try { existing = hydrateWorkflowRun(JSON.parse(row.payload) as WorkflowRun); }
-        catch { throw new Error('Existing run state is corrupt and cannot be overwritten.'); }
-        if (run.events.length < existing.events.length || existing.events.some((event, index) => JSON.stringify(run.events[index]) !== JSON.stringify(event))) {
-          throw new Error('Run event journal is append-only and cannot be rewritten.');
-        }
-        const validationErrors = validateWorkflowRun(run);
-        if (validationErrors.length) throw new Error(`Run persistence rejected invalid state: ${validationErrors.join(' ')}`);
-        await db.run('UPDATE runs SET assignment_id = ?, payload = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?', [run.assignmentId, JSON.stringify(run), run.status, run.updatedAt, run.id, userId]);
-      } else {
-        const validationErrors = validateWorkflowRun(run);
-        if (validationErrors.length) throw new Error(`Run persistence rejected invalid state: ${validationErrors.join(' ')}`);
-        await db.run('INSERT INTO runs (id, user_id, assignment_id, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [run.id, userId, run.assignmentId, JSON.stringify(run), run.status, run.createdAt, run.updatedAt]);
+    // Capture the caller's expected revision before any asynchronous work.
+    const proposed = structuredClone(run);
+    const saved = await (await getDatabase()).transaction(async (db) => {
+      if (this.executionLease) {
+        if (this.executionLease.userId !== userId || this.executionLease.runId !== proposed.id) throw new RunStateConflictError('Execution lease belongs to another run.');
+        await assertRunExecutionLease(this.executionLease, db);
       }
+      return persistRunTransition(db, userId, proposed);
     });
+    // Existing callers continue using this object after a successful write.
+    run.stateRevision = saved.stateRevision;
     await (await getDatabase()).run("SELECT pg_notify('workflow_studio_user_events', ?)", [`run:${userId}:${run.id}`]).catch(() => undefined);
-    return run;
+    return saved;
   }
 
   async delete(userId: string, id: string): Promise<boolean> {

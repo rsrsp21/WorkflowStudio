@@ -1,10 +1,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHash, createPrivateKey, createPublicKey, sign } = require('node:crypto');
+const { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const version = require('../companion/package.json').version;
-const output = path.join(root, 'release', 'companion-next');
+const qualification = process.argv.includes('--qualification');
+const output = path.join(root, 'release', qualification ? 'companion-qualification' : 'companion-next');
 const stage = path.join(output, `stage-${Date.now()}`);
 const packageRoot = path.join(stage, 'Workflow-Studio-Companion');
 const bundle = path.join(packageRoot, 'app');
@@ -19,7 +20,7 @@ async function main() {
   fs.mkdirSync(bundle, { recursive: true });
   for (const entry of ['app', 'public', 'studio-theme.css', 'package.json', 'package-lock.json', 'next.config.js', 'styles.css', 'policy.cjs', 'control.cjs', 'service.cjs', 'runtime-loader.cjs', 'worker.cjs', 'worker-supervisor.cjs', 'launcher.cjs', 'start.cjs']) fs.cpSync(path.join(root, 'companion', entry), path.join(bundle, entry), { recursive: true });
   fs.mkdirSync(path.join(bundle, 'scripts'));
-  for (const entry of ['studio-home.cjs', 'project-deliverables.cjs', 'workflow-studio-runtime.mjs']) fs.copyFileSync(path.join(root, 'scripts', entry), path.join(bundle, 'scripts', entry));
+  for (const entry of ['studio-home.cjs', 'project-deliverables.cjs', 'runtime-result-spool.cjs', 'workflow-studio-runtime.mjs']) fs.copyFileSync(path.join(root, 'scripts', entry), path.join(bundle, 'scripts', entry));
   fs.copyFileSync(path.join(root, 'docs', 'companion-distribution.md'), path.join(bundle, 'README.md'));
   fs.writeFileSync(path.join(packageRoot, 'start.cjs'), [
     "const path = require('node:path');",
@@ -119,13 +120,13 @@ async function main() {
   const zipBytes = fs.readFileSync(zip);
   const zipHash = createHash('sha256').update(zipBytes).digest('hex');
   fs.writeFileSync(`${zip}.sha256`, `${zipHash}  ${path.basename(zip)}\n`);
-  const publicDownloads = path.join(root, 'public', 'downloads');
+  const publicDownloads = qualification ? path.join(output, 'downloads') : path.join(root, 'public', 'downloads');
   fs.mkdirSync(publicDownloads, { recursive: true });
   fs.copyFileSync(zip, path.join(publicDownloads, 'workflow-studio-companion.zip'));
   fs.copyFileSync(`${zip}.sha256`, path.join(publicDownloads, 'workflow-studio-companion.zip.sha256'));
   const signingKeyFile = process.env.WORKFLOW_STUDIO_COMPANION_SIGNING_KEY_FILE;
-  if (signingKeyFile) {
-    const privateKey = createPrivateKey(fs.readFileSync(path.resolve(signingKeyFile)));
+  if (signingKeyFile || qualification) {
+    const privateKey = qualification ? generateKeyPairSync('ed25519').privateKey : createPrivateKey(fs.readFileSync(path.resolve(signingKeyFile)));
     if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error('Companion signing key must be an Ed25519 private key.');
     const signature = sign(null, zipBytes, privateKey).toString('base64');
     const signatureDocument = { schemaVersion: 1, algorithm: 'Ed25519', artifact: path.basename(zip), sha256: zipHash, signature };

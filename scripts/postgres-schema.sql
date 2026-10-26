@@ -273,4 +273,22 @@ INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES
 ON CONFLICT(version) DO UPDATE SET checksum = COALESCE(schema_migrations.checksum, excluded.checksum);
 
 CREATE TABLE IF NOT EXISTS workspace_records (kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind, id));
+CREATE TABLE IF NOT EXISTS run_reconciliation (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  state_revision BIGINT NOT NULL,
+  acknowledged_revision BIGINT NOT NULL DEFAULT 0,
+  execution_requested BOOLEAN NOT NULL DEFAULT FALSE,
+  available_at TEXT NOT NULL,
+  lease_token TEXT,
+  lease_until TEXT,
+  last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS run_reconciliation_ready_idx ON run_reconciliation(execution_requested, available_at);
+ALTER TABLE runtime_jobs ADD COLUMN IF NOT EXISTS result_digest TEXT;
+ALTER TABLE runtime_jobs ADD COLUMN IF NOT EXISTS applied_revision BIGINT;
+ALTER TABLE runtime_jobs ADD COLUMN IF NOT EXISTS first_leased_at TEXT;
+INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES
+(15, 'durable-run-reconciliation-and-completion-receipts', 'a15f70427cdefd48f37b34c6539a9f45b585d53dc144ea65d215801b9cfe905b', CURRENT_TIMESTAMP::text)
+ON CONFLICT(version) DO NOTHING;
 COMMIT;

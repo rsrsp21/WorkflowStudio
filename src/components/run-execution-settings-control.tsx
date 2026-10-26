@@ -16,6 +16,8 @@ export default function RunExecutionSettingsControl({ run, onRunUpdated, onEditi
   const [sandboxMode, setSandboxMode] = useState(activeHarness.sandboxMode);
   const [allowedTools, setAllowedTools] = useState(activeHarness.allowedTools.join('\n'));
   const [maxRetries, setMaxRetries] = useState(activeHarness.maxRetries);
+  const [maxConcurrentNodes, setMaxConcurrentNodes] = useState(activeHarness.maxConcurrentNodes);
+  const [parallelFailureMode, setParallelFailureMode] = useState(activeHarness.parallelFailureMode ?? 'fail-fast');
   const [maxLoopIterations, setMaxLoopIterations] = useState(activeHarness.maxLoopIterations);
   const [requireApproval, setRequireApproval] = useState(activeHarness.requireApprovalForDestructiveActions);
   const [confirmWorkspaceWrite, setConfirmWorkspaceWrite] = useState(false);
@@ -27,6 +29,7 @@ export default function RunExecutionSettingsControl({ run, onRunUpdated, onEditi
       setModelSettings(run.executionConfiguration?.modelSettings ?? {});
       setSandboxMode(activeHarness.sandboxMode); setAllowedTools(activeHarness.allowedTools.join('\n'));
       setMaxRetries(activeHarness.maxRetries); setMaxLoopIterations(activeHarness.maxLoopIterations);
+      setMaxConcurrentNodes(activeHarness.maxConcurrentNodes); setParallelFailureMode(activeHarness.parallelFailureMode ?? 'fail-fast');
       setRequireApproval(activeHarness.requireApprovalForDestructiveActions);
       setEditingRevision(run.executionConfiguration?.revision ?? 0);
       setConfirmWorkspaceWrite(false); setConfirmDestructiveBypass(false); setError('');
@@ -36,7 +39,7 @@ export default function RunExecutionSettingsControl({ run, onRunUpdated, onEditi
   async function save() {
     setBusy(true); setError('');
     try {
-      const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: editingRevision, approvalId: run.approvalRecords.findLast((approval) => !approval.decision && !approval.resumedAt)?.id, modelSettings, harness: { sandboxMode, allowedTools: allowedTools.split(/[,\n]/).map((tool) => tool.trim()).filter(Boolean), maxRetries, maxLoopIterations, requireApprovalForDestructiveActions: requireApproval }, confirmWorkspaceWrite, confirmDestructiveBypass }) });
+      const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: editingRevision, approvalId: run.approvalRecords.findLast((approval) => !approval.decision && !approval.resumedAt)?.id, modelSettings, harness: { sandboxMode, allowedTools: allowedTools.split(/[,\n]/).map((tool) => tool.trim()).filter(Boolean), maxRetries, maxLoopIterations, maxConcurrentNodes, parallelFailureMode, requireApprovalForDestructiveActions: requireApproval }, confirmWorkspaceWrite, confirmDestructiveBypass }) });
       const result = await response.json() as { run?: WorkflowRun; errors?: string[]; error?: string };
       if (!response.ok || !result.run) throw new Error(result.errors?.join(' ') || result.error || 'Execution settings could not be saved.');
       changeEditing(false);
@@ -55,6 +58,8 @@ export default function RunExecutionSettingsControl({ run, onRunUpdated, onEditi
       <label>Allowed tools<textarea rows={3} value={allowedTools} onChange={(event) => setAllowedTools(event.target.value)} /></label>
       <label>Retries per future step<input type="number" min="0" max="10" value={maxRetries} onChange={(event) => setMaxRetries(Number(event.target.value))} /></label>
       <label>Loop limit<input type="number" min="1" max="100" value={maxLoopIterations} onChange={(event) => setMaxLoopIterations(Number(event.target.value))} /></label>
+      <label>Parallel steps<input type="number" min="1" max="10" value={maxConcurrentNodes} onChange={(event) => setMaxConcurrentNodes(Number(event.target.value))} /></label>
+      <label>Parallel failure policy<select value={parallelFailureMode} onChange={(event) => setParallelFailureMode(event.target.value as 'fail-fast' | 'collect-all')}><option value="fail-fast">Stop on exhausted branch failure</option><option value="collect-all">Collect branch failures at a join</option></select></label>
       <label className="approval-check"><input type="checkbox" checked={requireApproval} onChange={(event) => { setRequireApproval(event.target.checked); setConfirmDestructiveBypass(false); }} />Require destructive-action approval</label>
       {sandboxMode === 'workspace' && activeHarness.sandboxMode !== 'workspace' && <label className="approval-check"><input type="checkbox" checked={confirmWorkspaceWrite} onChange={(event) => setConfirmWorkspaceWrite(event.target.checked)} />I confirm write access within this project root.</label>}
       {!requireApproval && activeHarness.requireApprovalForDestructiveActions && <label className="approval-check"><input type="checkbox" checked={confirmDestructiveBypass} onChange={(event) => setConfirmDestructiveBypass(event.target.checked)} />I confirm disabling destructive-action approval.</label>}

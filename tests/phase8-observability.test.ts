@@ -11,7 +11,7 @@ describe('Phase 8 release and monitoring contracts', () => {
     vi.stubEnv('WORKFLOW_STUDIO_RELEASE_ID', 'release-2026.09.09');
     const response = (await import('@/src/app/api/version/route')).GET();
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ service: 'workflow-studio', releaseId: 'release-2026.09.09', apiSchemaVersion: 2, databaseSchemaVersion: 14, runtimeEngine: 'mastra', runtimeVersion: 1, legacyRollbackEnabled: false, companion: { protocolVersion: 1, currentVersion: '0.1.1', minimumVersion: '0.1.0' } });
+    expect(await response.json()).toEqual({ service: 'workflow-studio', releaseId: 'release-2026.09.09', apiSchemaVersion: 2, databaseSchemaVersion: 15, runtimeEngine: 'mastra', runtimeVersion: 1, legacyRollbackEnabled: false, companion: { protocolVersion: 1, currentVersion: '0.2.0', minimumVersion: '0.1.0' } });
   });
 
   it('protects Prometheus metrics with a dedicated bearer token and exposes no user content', async () => {

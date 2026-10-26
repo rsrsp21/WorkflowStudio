@@ -39,7 +39,7 @@ describe('Phase 7 Mastra companion bridge', () => {
     const pairing = await runtimeRepository.createRuntimePairing(user.id);
     const claimed = await runtimeRepository.claimRuntimePairing({ code: pairing.pairingCode, hostname: 'OWNER-PC', allowedRoots: [directory] });
     if (!claimed) throw new Error('Could not pair runtime.');
-    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { authMode: 'chatgpt', codexAccountLabel: user.email, companionVersion: '0.1.1' });
+    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { authMode: 'chatgpt', codexAccountLabel: user.email, companionVersion: '0.2.0' });
 
     const skill = createSkill({
       id: 'selected-review-skill', name: 'Selected review skill', description: 'Review one document.', instructions: 'Use only the approved evidence.',
@@ -83,7 +83,7 @@ describe('Phase 7 Mastra companion bridge', () => {
     if (!focused) throw new Error('Focused task was not created.');
     await runtimeRepository.heartbeatRuntime(claimed.connection.id, { companionVersion: '0.1.0' });
     await expect(new PairedCodexRuntimeAdapter(user.id).runFocusedTask(buildCodexFocusedTaskRequest(focused, [skill]))).rejects.toThrow('0.1.1');
-    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { companionVersion: '0.1.1' });
+    await runtimeRepository.heartbeatRuntime(claimed.connection.id, { companionVersion: '0.2.0' });
 
     const execution = adapter.start(compiled.registration.registrationKey, compiled.run.id, { userId: user.id, run: compiled.run });
     let leased = await runtimeRepository.leaseNextRuntimeJob(claimed.connection.id);

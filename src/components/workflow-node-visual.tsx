@@ -7,6 +7,8 @@ const NODE_TYPE_LABELS: Record<NodeType, string> = {
   validation: 'Validation',
   approval: 'Human approval',
   loop: 'Loop',
+  fork: 'Parallel fork',
+  join: 'Branch join',
   success: 'Success',
   failure: 'Failure'
 };
@@ -19,6 +21,7 @@ export function WorkflowNodeIcon({ type }: { type: NodeType }) {
       : type === 'validation' ? <><path d="M12 3 21 12 12 21 3 12 12 3Z" /><path d="m8.5 12 2.2 2.2 4.8-4.8" /></>
       : type === 'approval' ? <><path d="M7 11V7a2 2 0 0 1 4 0v3-5a2 2 0 0 1 4 0v5-3a2 2 0 0 1 4 0v7c0 4-2.7 7-7 7h-1.5a6 6 0 0 1-5.2-3L3 14.2A2 2 0 0 1 6.2 12L8 14" /></>
       : type === 'loop' ? <><path d="M18.5 8A7 7 0 0 0 6 7l-2 2" /><path d="M4 5v4h4M5.5 16A7 7 0 0 0 18 17l2-2" /><path d="M20 19v-4h-4" /></>
+      : type === 'fork' || type === 'join' ? <><path d="M12 3v6M5 21v-6h14v6M12 15V9M5 9h14" /><circle cx="12" cy="12" r="2" /></>
       : type === 'success' ? <><circle cx="12" cy="12" r="9" /><path d="m8 12 2.5 2.5L16.5 8.5" /></>
       : <><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" /></>}
   </svg>;

@@ -77,6 +77,7 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
     const lockRenewal = setInterval(() => { void renewRunExecutionLock(user.id, runId, executionLock).catch(() => undefined); }, 60_000);
     lockRenewal.unref?.();
     try {
+    const runs = new RunRepository({ userId: user.id, runId, token: executionLock });
     if (idempotencyKey) {
       const latest = await runs.read(user.id, runId);
       if (!latest) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
@@ -85,6 +86,10 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
     }
     const executionRun = await runs.read(user.id, runId);
     if (!executionRun) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
+    if (!executionRun.executionRequested) {
+      executionRun.executionRequested = true;
+      await runs.upsert(user.id, executionRun);
+    }
     if (executionRun.pendingInput) return NextResponse.json({ run: executionRun, transition: { kind: 'waiting-input' } });
     const nextNode = nextRunnableNode(executionRun);
     if (nextNode) {
@@ -109,11 +114,12 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
     }
     const executor = {
       execute: async (task: Parameters<typeof codexExecutor.execute>[0]) => {
+        await runs.assertExecutionOwnership();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
             codexExecutor.execute(task),
-            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Node execution exceeded ${MAX_NODE_EXECUTION_MS} ms.`)), MAX_NODE_EXECUTION_MS); })
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Node execution exceeded ${MAX_NODE_EXECUTION_MS} ms.`)), MAX_NODE_EXECUTION_MS + 30_000); })
           ]);
         } finally {
           if (timer) clearTimeout(timer);

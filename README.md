@@ -14,6 +14,8 @@ npm run dev
 
 Open `http://localhost:3000`. Direct local App Server mode is the development default. To exercise the same per-user architecture used by any deployed installation, set `CODEX_RUNTIME_MODE=paired` and follow [the companion guide](./docs/local-runtime-companion.md).
 
+Companion 0.2.0 adds durable result replay and server-owned continuation. Workflows can use explicit fork/join nodes and a concurrency budget for parallel read-only work; project writers remain exclusive. See [configuration, recovery and upgrade instructions](./docs/runtime-reliability-and-parallel.md).
+
 ## Verification
 
 ```powershell

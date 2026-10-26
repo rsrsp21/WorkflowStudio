@@ -41,6 +41,35 @@ async function waitForLease(repository: typeof import('@/src/storage/runtime-con
 }
 
 describe('paired user-owned Codex runtimes', () => {
+  it('preserves completion when deadline cancellation loses and fences completion when cancellation wins', async () => {
+    const owner = await userSession('completion-deadline@example.com');
+    const repository = await import('@/src/storage/runtime-connection-repository');
+    const pairing = await repository.createRuntimePairing(owner.user.id);
+    const claimed = await repository.claimRuntimePairing({ code: pairing.pairingCode, allowedRoots: [directory] });
+    if (!claimed) throw new Error('Runtime setup failed.');
+    const enqueue = () => repository.enqueueRuntimeJob(owner.user.id, claimed.connection.id, 'focused-task', {
+      cwd: directory, prompt: 'Deterministic test task.', permission: 'read-only'
+    });
+
+    const first = await enqueue();
+    const firstLease = await repository.leaseNextRuntimeJob(claimed.connection.id);
+    if (!firstLease?.leaseId) throw new Error('Runtime lease failed.');
+    const result = { raw: 'verified output' };
+    expect(await repository.completeRuntimeJob(claimed.connection.id, first.id, firstLease.leaseId, { result })).toBe(true);
+    await repository.cancelRuntimeJob(owner.user.id, first.id);
+    expect(await repository.getRuntimeJob(owner.user.id, first.id)).toMatchObject({ status: 'completed', result });
+    // Lost HTTP acknowledgement: replay the same completion, not the provider task.
+    expect(await repository.completeRuntimeJob(claimed.connection.id, first.id, firstLease.leaseId, { result })).toBe(true);
+    expect(await repository.completeRuntimeJob(claimed.connection.id, first.id, firstLease.leaseId, { result: { raw: 'conflicting output' } })).toBe(false);
+
+    const second = await enqueue();
+    const secondLease = await repository.leaseNextRuntimeJob(claimed.connection.id);
+    if (!secondLease?.leaseId) throw new Error('Second runtime lease failed.');
+    await repository.cancelRuntimeJob(owner.user.id, second.id);
+    expect(await repository.completeRuntimeJob(claimed.connection.id, second.id, secondLease.leaseId, { result })).toBe(false);
+    expect(await repository.getRuntimeJob(owner.user.id, second.id)).toMatchObject({ status: 'cancelled' });
+  });
+
   it('uses one-time pairing, hashed runtime credentials, and user-scoped jobs', async () => {
     const first = await userSession('first@example.com');
     const second = await userSession('second@example.com');

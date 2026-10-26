@@ -20,7 +20,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ runId
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;
   if (!body || Array.isArray(body) || !body.modelSettings || !body.harness || typeof body.harness !== 'object' || Array.isArray(body.harness) || !Number.isInteger(body.expectedRevision) || Number(body.expectedRevision) < 0) return NextResponse.json({ errors: ['Provide model settings, harness settings, and the current revision.'] }, { status: 400 });
   const errors = modelSettingsErrors(body.modelSettings);
-  const editableHarnessKeys = ['sandboxMode', 'allowedTools', 'requireApprovalForDestructiveActions', 'maxRetries', 'maxLoopIterations'];
+  const editableHarnessKeys = ['sandboxMode', 'allowedTools', 'requireApprovalForDestructiveActions', 'maxRetries', 'maxLoopIterations', 'maxConcurrentNodes', 'parallelFailureMode'];
   if (Object.keys(body.harness).some((key) => !editableHarnessKeys.includes(key))) errors.push('Only sandbox, tools, approvals, retries, and loop limits can change during execution.');
   if (errors.length) return NextResponse.json({ errors }, { status: 400 });
   const { runId } = await context.params;
@@ -35,7 +35,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ runId
       const connection = await getOnlineRuntimeConnection(user.id);
       if (connection && !companionSupportsVerbosity(connection.companionVersion)) return NextResponse.json({ errors: ['Update and restart the companion to version 0.1.1 or later before setting output verbosity.'] }, { status: 409 });
     }
-    const harness = { ...executionHarness(run), ...body.harness, maxConcurrentNodes: 1 };
+    const harness = { ...executionHarness(run), ...body.harness };
     const harnessErrors = runtimeHarnessErrors(harness, run.rootPath);
     if (harnessErrors.length) return NextResponse.json({ errors: harnessErrors }, { status: 400 });
     const missingTools = run.compiledWorkflow.nodes.flatMap((node) => (node.skillSnapshots ?? []).flatMap((skill) => skill.requiredPermissions)).filter((tool) => !tool.startsWith('credential:') && !harness.allowedTools.includes(tool));

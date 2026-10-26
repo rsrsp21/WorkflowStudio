@@ -101,6 +101,6 @@ describe('Phase 6 harness, cancellation, and data lifecycle', () => {
     const { RunRepository } = await import('@/src/storage/run-repository');
     expect(await new RunRepository().readAll(user.id)).toEqual([]);
     expect(await databaseHealth()).toMatchObject({ provider: 'postgres', quarantinedRecords: 1, integrity: [{ connection_check: 1 }] });
-    expect((await databaseHealth()).migrations).toHaveLength(14);
+    expect((await databaseHealth()).migrations).toHaveLength(15);
   });
 });

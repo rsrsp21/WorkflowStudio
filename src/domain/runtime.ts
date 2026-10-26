@@ -13,6 +13,7 @@ export type RuntimeFailureKind = 'validation' | 'tool' | 'human-rejection' | 'mi
 export type EdgeRunStatus = 'pending' | 'selected' | 'rejected';
 export type RuntimeApprovalDecision = 'approved' | 'rejected' | 'revision-requested';
 export type RunEventType =
+  | 'node.delivery-progress'
   | 'node.runtime-waiting'
   | 'run.compiled'
   | 'run.settings-updated'
@@ -129,6 +130,9 @@ export interface ApprovedAdaptationReference {
 }
 
 export interface CompiledWorkflowNode {
+  readOnly?: boolean;
+  joinMode?: 'all' | 'quorum';
+  joinQuorum?: number;
   id: string;
   name: string;
   type: NodeType;
@@ -179,6 +183,7 @@ export interface CompiledWorkflow {
 }
 
 export interface NodeRun {
+  deliveryStage?: 'executing' | 'verifying' | 'uploading' | 'blocked' | 'applied';
   nodeId: string;
   taskId: string;
   status: NodeRunStatus;
@@ -274,6 +279,11 @@ export interface RunEvent {
 }
 
 export interface WorkflowRun {
+  /** Optimistic concurrency revision; legacy persisted runs begin at zero. */
+  stateRevision?: number;
+  /** Set only after an authorized execution request; background workers never auto-start historical runs. */
+  executionRequested?: boolean;
+  actionReceipts?: Record<string, string>;
   runtimeWaiting?: { nodeId: string; since: string; message: string };
   id: string;
   schemaVersion: number;
@@ -371,6 +381,7 @@ export function appendRunEvent(run: WorkflowRun, event: Omit<RunEvent, 'id' | 's
 
 export function hydrateWorkflowRun(value: WorkflowRun): WorkflowRun {
   const run = structuredClone(value);
+  run.stateRevision ??= 0;
   run.schemaVersion = RUN_SCHEMA_VERSION;
   run.compiledWorkflow.schemaVersion = COMPILED_WORKFLOW_SCHEMA_VERSION;
   run.nodeRuns = run.nodeRuns.map((node) => ({ ...node, iteration: node.iteration ?? 0, artifactIds: node.artifactIds ?? [], approvalGranted: node.approvalGranted ?? false }));
@@ -459,6 +470,7 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
         return skill ? [{ id: skill.id, name: skill.name, version: skill.version, instructions: skill.instructions, requiredContext: [...skill.requiredContext], requiredPermissions: [...skill.requiredPermissions], validationCriteria: [...skill.validationCriteria], source: skill.source, integrity: stableIntegrity(`${skill.id}:${skill.version}:${skill.instructions}`) }] : [];
       }),
       inputKeys: [...node.inputKeys],
+      readOnly: node.readOnly, joinMode: node.joinMode, joinQuorum: node.joinQuorum,
       outputKeys: [...node.outputKeys],
       outputSchemas: structuredClone(node.outputSchemas ?? {}),
       requiredArtifacts: [...(node.requiredArtifacts ?? [])],
@@ -522,6 +534,8 @@ export function compileWorkflowRun(userId: string, plan: WorkflowPlan, assignmen
 
 export function validateWorkflowRun(value: WorkflowRun): string[] {
   const errors: string[] = [];
+  if (value.stateRevision !== undefined && (!Number.isSafeInteger(value.stateRevision) || value.stateRevision < 0)) errors.push('Run state revision is invalid.');
+  if (value.actionReceipts !== undefined && (!value.actionReceipts || typeof value.actionReceipts !== 'object' || Array.isArray(value.actionReceipts) || Object.keys(value.actionReceipts).length > 10000 || Object.entries(value.actionReceipts).some(([key, digest]) => !key.trim() || key.length > 128 || !/^[a-f0-9]{64}$/.test(digest)))) errors.push('Run action receipts are invalid.');
   const compiledIds = new Set(value.compiledWorkflow.nodes.map((node) => node.id));
   if (!value.id?.startsWith('run_')) errors.push('Run id is invalid.');
   if (value.schemaVersion !== RUN_SCHEMA_VERSION) errors.push('Run schema version is invalid.');
@@ -545,7 +559,7 @@ export function validateWorkflowRun(value: WorkflowRun): string[] {
     const configuration = value.executionConfiguration;
     if (!Number.isInteger(configuration.revision) || configuration.revision < 1 || !configuration.updatedBy?.id || !configuration.updatedBy.name || !configuration.updatedBy.role || !configuration.updatedAt || !validModelSettings(configuration.modelSettings)) errors.push('Runtime execution configuration is invalid.');
     const harness = configuration.harness;
-    if (!harness || !Number.isInteger(harness.maxRetries) || harness.maxRetries < 0 || harness.maxRetries > 10 || !Number.isInteger(harness.maxLoopIterations) || harness.maxLoopIterations < 1 || harness.maxLoopIterations > 100 || harness.maxConcurrentNodes !== 1 || !Array.isArray(harness.allowedTools) || harness.allowedTools.some((tool) => typeof tool !== 'string' || !tool.trim()) || typeof harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('Runtime execution harness is invalid.');
+    if (!harness || !Number.isInteger(harness.maxRetries) || harness.maxRetries < 0 || harness.maxRetries > 10 || !Number.isInteger(harness.maxLoopIterations) || harness.maxLoopIterations < 1 || harness.maxLoopIterations > 100 || !Number.isInteger(harness.maxConcurrentNodes) || harness.maxConcurrentNodes < 1 || harness.maxConcurrentNodes > 10 || !Array.isArray(harness.allowedTools) || harness.allowedTools.some((tool) => typeof tool !== 'string' || !tool.trim()) || typeof harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('Runtime execution harness is invalid.');
     try { assertRuntimeWorkspaceBoundary(value.rootPath, configuration.harness); } catch { errors.push('Runtime harness workspace boundary is invalid.'); }
   }
   if (!value.compiledWorkflow.harnessV2 || value.compiledWorkflow.harnessV2.schemaVersion !== 2 || value.compiledWorkflow.harnessV2.governanceAndSecurity.ownerUserId !== value.userId || value.compiledWorkflow.harnessV2.observability.correlation.runId !== value.id) errors.push('Compiled six-layer harness contract is invalid.');
@@ -582,6 +596,10 @@ export function validateWorkflowRun(value: WorkflowRun): string[] {
   if (!value.runtimeEngine || !['mastra', 'legacy'].includes(value.runtimeEngine.name) || value.runtimeEngine.version !== WORKFLOW_RUNTIME_VERSION || (value.runtimeEngine.name === 'mastra') !== Boolean(value.mastra)) errors.push('Run runtime engine metadata is invalid.');
   const artifactIds = new Set(value.artifacts.map((artifact) => artifact.id));
   if (value.nodeRuns.some((node) => node.artifactIds.some((id) => !artifactIds.has(id)))) errors.push('Node references an unavailable run artifact.');
-  if (value.nodeRuns.filter((node) => node.status === 'running' || node.status === 'waiting-approval').length > 1) errors.push('Sequential runs cannot have more than one active node.');
+  const activeNodes = value.nodeRuns.filter((node) => node.status === 'running' || node.status === 'waiting-approval');
+  const budget = value.executionConfiguration?.harness.maxConcurrentNodes ?? value.compiledWorkflow.harness.maxConcurrentNodes;
+  if (activeNodes.length > budget) errors.push('Active nodes exceed the approved concurrency limit.');
+  if (activeNodes.length > 1 && activeNodes.some((node) => node.status === 'waiting-approval')) errors.push('Approval gates are execution barriers.');
+  if (activeNodes.length > 1 && activeNodes.some((node) => (node.executionSettings?.harness.sandboxMode ?? value.compiledWorkflow.harness.sandboxMode) === 'workspace')) errors.push('Workspace write tasks must execute exclusively.');
   return errors;
 }

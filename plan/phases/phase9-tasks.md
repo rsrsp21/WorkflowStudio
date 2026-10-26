@@ -1,10 +1,12 @@
 # Phase 9 Tasks: Runtime State and Completion Reliability
 
-**Status:** Planned. All tasks below are not started.
+**Status:** Implementation complete on 2026-10-26. Local verification and remaining production rollout boundaries are recorded in [the implementation report](./phase9-implementation-report.md). P8-T06 parallel execution was additionally authorized and implemented.
 
 **Dependency:** Preserve the approved workflow, permission, artifact, tenant, and audit contracts from Phases 4–8. Existing terminal-timer and recovery fixes are baseline behavior, not evidence that this phase is complete.
 
 ## P9-T01 — Reproduce and locate the completion gap
+
+**Status:** Investigation complete for retained evidence and reproducible deadline/receipt failures. The original historical missing upload cannot be attributed more precisely; that uncertainty is preserved in [the investigation](./phase9-completion-investigation.md).
 
 - Trace provider completion → final message parsing → local artifact verification → result upload → receipt commit → domain transition → Mastra checkpoint → UI event.
 - Inspect current job leases, cancellation requests, upload retries, and completion responses without exposing credentials or unrequested project contents.
@@ -14,6 +16,8 @@
 **Done when:** The failing boundary is evidenced, a regression test reproduces it, and the ownership/migration decision is reviewed. Refine estimates and subsequent tasks from that evidence.
 
 ## P9-T02 — Centralize authoritative transitions
+
+**Status:** Implemented. All run writes use the revision-checked transition boundary; execution owners are fenced at transactional persistence and before dispatch. Approval identities are committed with decisions, and stale attempts cannot mutate newer state.
 
 - Introduce one domain transition service around existing validated graph semantics.
 - Route completion, failure, approval, retry, cancellation, and recovery through it.
@@ -78,14 +82,15 @@
 
 ## Completion checklist
 
-- [ ] P9-T01: Completion gap reproduced and root cause evidenced.
-- [ ] P9-T02: One authoritative transition service.
-- [ ] P9-T03: Durable companion result spool and replay.
-- [ ] P9-T04: Idempotent receipts and transactional result application.
-- [ ] P9-T05: Mastra checkpoint reconciliation and server-owned continuation.
-- [ ] P9-T06: Fenced timeout/retry/cancellation races.
-- [ ] P9-T07: Stage timing and user-visible diagnostics.
-- [ ] P9-T08: Failure-injection, compatibility, and end-to-end qualification.
+- [x] P9-T01: Reproducible deadline/receipt boundaries evidenced; exact historical upload cause remains unproven.
+- [x] P9-T02: One authoritative transition service.
+- [x] P9-T03: Durable companion result spool and replay.
+- [x] P9-T04: Idempotent receipts and transactional result application.
+- [x] P9-T05: Mastra checkpoint reconciliation and server-owned continuation.
+- [x] P9-T06: Fenced timeout/retry/cancellation races.
+- [x] P9-T07: Stage timing and user-visible diagnostics.
+- [x] P9-T08 implementation/local qualification: isolated PostgreSQL, process-kill spool recovery, provider bridge, regression, build and package checks (see report).
+- [ ] Operational promotion: deployed HTTPS companion failover, production topology/managed restore and company release signing.
 
 ## Expected implementation touchpoints
 

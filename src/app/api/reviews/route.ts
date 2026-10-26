@@ -113,7 +113,16 @@ export async function POST(request: Request) {
       await appendAuditEvent({ userId: body.ownerUserId, actor, action: 'assignment.review', resourceType: 'assignment', resourceId: body.id, decision: 'approved', correlationId: `review:${body.id}:${now}`, details: { ownerUserId: body.ownerUserId, configurationVersion: updated.configurationVersion ?? 1 } });
       return NextResponse.json({ review: { kind: body.kind, resource: updated, decision: 'approved' } });
     }
-    const repository = new RunRepository();
+    const { acquireRunExecutionLock, releaseRunExecutionLock, renewRunExecutionLock } = await import('@/src/storage/run-execution-lock');
+    const executionOwner = body.ownerUserId;
+    const executionRunId = body.id;
+    if (!await new RunRepository().read(executionOwner, executionRunId)) return NextResponse.json({ error: 'Reviewable workflow gate was not found.' }, { status: 404 });
+    const executionLock = await acquireRunExecutionLock(executionOwner, executionRunId);
+    if (!executionLock) return NextResponse.json({ errors: ['The run is advancing. Reload its current gate before deciding.'] }, { status: 409 });
+    const renewal = setInterval(() => { void renewRunExecutionLock(executionOwner, executionRunId, executionLock).catch(() => undefined); }, 30_000);
+    renewal.unref?.();
+    try {
+    const repository = new RunRepository({ userId: body.ownerUserId, runId: body.id, token: executionLock });
     const run = await repository.read(body.ownerUserId, body.id);
     if (!run || run.status !== 'paused' || typeof body.nodeId !== 'string' || typeof body.approvalId !== 'string') return NextResponse.json({ error: 'Reviewable workflow gate was not found.' }, { status: 404 });
     const approval = run.approvalRecords.find((record) => record.id === body.approvalId && record.nodeId === body.nodeId && !record.decision && !record.resumedAt);
@@ -123,7 +132,11 @@ export async function POST(request: Request) {
     const feedback = typeof body.feedback === 'string' ? body.feedback : '';
     if (run.mastra) {
       const skills = await createWorkspaceStores(dataDirectory(), body.ownerUserId).skills.readAll();
-      const adapter = new LocalMastraAdapter({ executor: new CodexNodeExecutor(createCodexPlanningAdapter({ userId: body.ownerUserId }), skills), store: repository });
+      const codexExecutor = new CodexNodeExecutor(createCodexPlanningAdapter({ userId: body.ownerUserId }), skills);
+      const adapter = new LocalMastraAdapter({ executor: { execute: async (task) => {
+        await repository.assertExecutionOwnership();
+        return codexExecutor.execute(task);
+      } }, store: repository });
       try {
         await adapter.resume(body.ownerUserId, run.id, { nodeId: node.id, approvalId: approval.id, ...(node.approvalOptions?.length ? { keyword: String(body.keyword ?? '') } : { decision: body.decision as RuntimeApprovalDecision }), feedback, actor });
       } finally { await adapter.close(); }
@@ -136,6 +149,7 @@ export async function POST(request: Request) {
     const updated = await repository.read(body.ownerUserId, run.id);
     await appendAuditEvent({ userId: body.ownerUserId, actor, action: 'workflow-gate.review', resourceType: 'run', resourceId: run.id, decision: 'approved', reason: feedback || undefined, correlationId: `review:${run.id}:${approval.id}`, details: { ownerUserId: body.ownerUserId, nodeId: node.id, keyword: body.keyword } });
     return NextResponse.json({ review: { kind: body.kind, resource: updated, decision: 'approved' } });
+    } finally { clearInterval(renewal); await releaseRunExecutionLock(body.ownerUserId, body.id, executionLock); }
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Review decision could not be completed.' }, { status: 409 });
   }

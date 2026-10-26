@@ -8,11 +8,13 @@ import { postgresConfig } from '@/scripts/postgres-config.cjs';
 import type { WorkflowPlan, WorkflowValueType } from '@/src/domain/models';
 import { compileWorkflowRun, type ApprovedAdaptationReference, type CompilationResult, type CompiledWorkflow, type WorkflowRun } from '@/src/domain/runtime';
 import {
-  cancelWorkflowRun, completeNode, decideRuntimeApproval, decideRuntimeApprovalByKeyword, failNode, waitForRuntime, recoverInterruptedRun, resumeRuntimeApproval, startNextNode,
+  cancelWorkflowRun, completeNode, decideRuntimeApproval, decideRuntimeApprovalByKeyword, failNode, focusedTaskForRun, nextRunnableNode, waitForRuntime, recoverInterruptedRun, resumeRuntimeApproval, startNextNode,
   type NodeTaskExecutor, type RunStateStore, type RuntimeApprovalActor
 } from '@/src/domain/runtime-engine';
 import { RunRepository } from '@/src/storage/run-repository';
 import { requestFingerprint } from '@/src/server/request-fingerprint';
+import { assertNodeAttempt, RunStateConflictError } from '@/src/domain/run-transition-service';
+import { requestMissingNodeInput, runActiveBranches } from '@/src/domain/parallel-runner';
 import type { ProjectWorkflow, Skill } from '@/src/domain/workspace';
 
 export const MASTRA_ENGINE = 'mastra' as const;
@@ -42,6 +44,9 @@ export class MastraCapabilityError extends Error {
 }
 
 export interface MastraStepDefinition {
+  readOnly?: boolean;
+  joinMode?: 'all' | 'quorum';
+  joinQuorum?: number;
   nodeId: string;
   stepId: string;
   name: string;
@@ -96,6 +101,8 @@ export interface MastraRuntimeDiagnostics {
 export interface MastraExecutionInput { userId: string; run: WorkflowRun }
 export interface MastraCancellation { actor: RuntimeApprovalActor; reason?: string }
 export interface MastraApprovalResume {
+  actionKey?: string;
+  actionFingerprint?: string;
   nodeId: string;
   approvalId: string;
   keyword?: string;
@@ -119,6 +126,7 @@ const runSchema = z.custom<WorkflowRun>((value) => Boolean(value && typeof value
 const envelopeSchema = z.object({ userId: z.string(), run: runSchema });
 const actorSchema = z.object({ id: z.string(), name: z.string(), role: z.string() });
 const resumeSchema = z.object({
+  actionKey: z.string().optional(), actionFingerprint: z.string().optional(),
   nodeId: z.string(), approvalId: z.string(), keyword: z.string().optional(),
   decision: z.enum(['approved', 'rejected', 'revision-requested']).optional(), feedback: z.string().optional(), actor: actorSchema
 });
@@ -185,6 +193,9 @@ function definitionFor(workflow: CompiledWorkflow): MastraWorkflowRegistration {
     if (!node) throw new Error(`Mastra compilation could not resolve node ${nodeId}.`);
     return {
       nodeId, stepId: stepId(nodeId), name: node.name, type: node.type, focusedPrompt: node.focusedPrompt,
+      ...(node.readOnly !== undefined ? { readOnly: node.readOnly } : {}),
+      ...(node.joinMode !== undefined ? { joinMode: node.joinMode } : {}),
+      ...(node.joinQuorum !== undefined ? { joinQuorum: node.joinQuorum } : {}),
       skillVersions: [...node.skillVersions].sort((a, b) => `${a.skillId}:${a.version}`.localeCompare(`${b.skillId}:${b.version}`)),
       inputKeys: [...node.inputKeys].sort(), outputKeys: [...node.outputKeys].sort(),
       outputSchemas: Object.fromEntries(Object.entries(node.outputSchemas ?? {}).sort(([a], [b]) => a.localeCompare(b))),
@@ -223,6 +234,10 @@ export function reconcileMastraRunState(snapshotRun: WorkflowRun, durableRun: Wo
   const sharedEventsMatch = snapshotRun.events.slice(0, Math.min(snapshotRun.events.length, durableRun.events.length))
     .every((event, index) => requestFingerprint(durableRun.events[index]) === requestFingerprint(event));
   if (!sharedEventsMatch) throw new Error('Mastra snapshot and durable run event journals have diverged.');
+  if ((durableRun.stateRevision ?? 0) > 0 || (snapshotRun.stateRevision ?? 0) > 0) {
+    if ((snapshotRun.stateRevision ?? 0) > (durableRun.stateRevision ?? 0)) throw new RunStateConflictError('Mastra checkpoint is ahead of the authoritative run revision.');
+    return structuredClone(durableRun);
+  }
   return durableRun.events.length >= snapshotRun.events.length ? structuredClone(durableRun) : snapshotRun;
 }
 
@@ -240,9 +255,16 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
           ? decideRuntimeApprovalByKeyword(run, resumeData.nodeId, resumeData.keyword, resumeData.actor, resumeData.feedback)
           : decideRuntimeApproval(run, resumeData.nodeId, resumeData.decision ?? 'approved', resumeData.actor, resumeData.feedback);
         run = resumeRuntimeApproval(run, resumeData.nodeId, resumeData.actor);
-        await store.upsert(userId, correlated(run, registration, terminalStatus(run) ? (run.status === 'completed' ? 'completed' : 'failed') : 'running', resumeData.nodeId));
+        if (resumeData.actionKey && resumeData.actionFingerprint) {
+          run.processedActionKeys = [...new Set([...(run.processedActionKeys ?? []), resumeData.actionKey])];
+          run.actionReceipts = { ...run.actionReceipts, [resumeData.actionKey]: resumeData.actionFingerprint };
+        }
+        run = await store.upsert(userId, correlated(run, registration, terminalStatus(run) ? (run.status === 'completed' ? 'completed' : 'failed') : 'running', resumeData.nodeId));
       }
       if (terminalStatus(run)) return { userId, run };
+      if (run.pendingInput) return { userId, run };
+      const inputRequest = requestMissingNodeInput(run);
+      if (inputRequest) return { userId, run: await store.upsert(userId, inputRequest) };
       // Recreate a lost engine suspension from the durable gate without replaying completed nodes.
       if (run.status === 'paused') {
         const approval = run.approvalRecords.findLast((record) => !record.decision && !record.resumedAt);
@@ -254,7 +276,10 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
           allowedKeywords: run.compiledWorkflow.nodes.find((node) => node.id === approval.nodeId)?.approvalOptions?.map((option) => option.keyword) ?? [],
           artifactIds: suspendedRun.artifacts.map((artifact) => artifact.id) });
       }
-      const transition = startNextNode(run);
+      const inFlight = run.nodeRuns.find((node) => node.status === 'running');
+      const transition = inFlight
+        ? { kind: 'started' as const, run, nodeRun: structuredClone(inFlight), task: focusedTaskForRun(run, inFlight.nodeId) }
+        : startNextNode(run);
       run = transition.run;
       const activeNodeId = transition.nodeRun?.nodeId;
       if (transition.kind === 'waiting-approval' && transition.nodeRun) {
@@ -274,13 +299,37 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
       }
       if (transition.kind !== 'started' || !transition.task || !transition.nodeRun) throw new Error(`Mastra cannot advance transition ${transition.kind}.`);
       if (!executor) throw new MastraCapabilityError('start', 'P7-T03');
-      await store.upsert(userId, correlated(run, registration, 'running', activeNodeId));
+      run = await store.upsert(userId, correlated(run, registration, 'running', activeNodeId));
+      if ((run.executionConfiguration?.harness ?? run.compiledWorkflow.harness).maxConcurrentNodes > 1 || ['fork', 'join'].includes(transition.task.node.type)) {
+        while (nextRunnableNode(run)) {
+          const next = nextRunnableNode(run)!;
+          if (next.requiresApproval || ['approval', 'loop', 'success', 'failure'].includes(next.type)) break;
+          const missing = requestMissingNodeInput(run);
+          if (missing) { run = await store.upsert(userId, missing); break; }
+          run = await store.upsert(userId, startNextNode(run).run);
+        }
+        run = await runActiveBranches(userId, run.id, store, executor);
+        return { userId, run };
+      }
       try {
         const result = await executor.execute(transition.task);
+        const durable = await store.read(userId, run.id);
+        if (!durable) throw new RunStateConflictError('Run no longer exists.');
+        if (durable.status === 'cancelled') return { userId, run: durable };
+        if (result.runtimeJobId && durable.nodeRuns.some((node) => node.nodeId === transition.nodeRun!.nodeId && node.runtimeJobId === result.runtimeJobId && node.status === 'completed')) {
+          return { userId, run: durable };
+        }
+        assertNodeAttempt(durable, transition.nodeRun);
+        run = durable;
         run = completeNode(run, transition.nodeRun.nodeId, result.output, result.selectedCondition, undefined, result).run;
       } catch (error) {
+        if (error instanceof RunStateConflictError) throw error;
         const durable = await store.read(userId, run.id);
         if (durable?.status === 'cancelled') return { userId, run: durable };
+        if (!durable) throw new RunStateConflictError('Run no longer exists.');
+        const jobId = error && typeof error === 'object' && 'jobId' in error ? error.jobId : undefined;
+        if (jobId && durable.nodeRuns.some((node) => node.nodeId === transition.nodeRun!.nodeId && node.runtimeJobId === jobId && node.status !== 'running')) return { userId, run: durable };
+        assertNodeAttempt(durable, transition.nodeRun);
         run = isRuntimeUnavailable(error)
           ? waitForRuntime(durable ?? run, transition.nodeRun.nodeId, (error as Error).message).run
           : failNode(durable ?? run, transition.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.').run;
@@ -294,7 +343,7 @@ function mastraWorkflowFor(registration: MastraWorkflowRegistration, executor: N
   return createWorkflow({
     id: registration.registrationKey, description: `Workflow Studio runtime ${registration.definitionId}`,
     metadata: { workflowStudio: registration }, inputSchema: envelopeSchema, outputSchema: envelopeSchema
-  }).dountil(runner, async ({ inputData }) => terminalStatus(inputData.run) || Boolean(inputData.run.runtimeWaiting)).commit();
+  }).dountil(runner, async ({ inputData }) => terminalStatus(inputData.run) || Boolean(inputData.run.runtimeWaiting) || Boolean(inputData.run.pendingInput)).commit();
 }
 
 export class LocalMastraAdapter implements MastraAdapter {
@@ -406,6 +455,10 @@ export class LocalMastraAdapter implements MastraAdapter {
     const mastraRun = await workflow.createRun({ runId, resourceId: userId });
     const workflowsStore = await this.persistentRuntime!.getStorage()?.getStore('workflows');
     const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName: registration.registrationKey, runId });
+    if (current.executionRequested && snapshot?.status !== 'suspended') {
+      const restored = await mastraRun.start({ inputData: { userId, run: current } });
+      if (restored.status !== 'suspended') throw new Error('The authoritative approval checkpoint could not be reconstructed.');
+    }
     if (snapshot?.status === 'failed' && snapshot.error?.message === 'Mastra snapshot and durable run event journals have diverged.') {
       const failedInput = snapshot.context[registration.runnerStepId]?.payload as { userId?: string; run?: WorkflowRun } | undefined;
       if (snapshot.runId !== runId || failedInput?.userId !== userId || !failedInput.run) throw new Error('Failed gate snapshot does not match the current run.');
@@ -442,6 +495,11 @@ export class LocalMastraAdapter implements MastraAdapter {
     const current = await this.store.read(userId, runId);
     if (!current) throw new Error('Run was not found.');
     const registration = this.ensureForRun(current);
+    if (current.executionRequested && ['compiled', 'running', 'paused'].includes(current.status)) {
+      // Resume the existing attempt/job identities. Resetting attempts here can
+      // duplicate already-running or delivered provider work after a restart.
+      return this.start(registration.registrationKey, runId, { userId, run: current });
+    }
     await this.initializeStorage();
     const workflow = this.persistentRuntime!.getWorkflow(registration.registrationKey);
     const snapshot = await workflow.getWorkflowRunById(runId, { fields: ['suspendedPaths', 'activeStepsPath', 'steps', 'result', 'error'] });

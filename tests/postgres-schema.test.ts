@@ -24,7 +24,7 @@ it('initializes PostgreSQL twice and enforces ownership, unique emails, and immu
     await query("INSERT INTO audit_events(actor, action, resource_type, resource_id, decision, policy_version, correlation_id, details, created_at) VALUES ('test', 'test', 'test', 'test', 'allow', 1, 'test', '{}', 'now')");
     await expect(query('DELETE FROM audit_events')).rejects.toThrow('immutable');
     const migrations = (await query('SELECT version, checksum FROM schema_migrations')).rows as Array<{ version: number; checksum: string }>;
-    expect(migrations).toHaveLength(14);
+    expect(migrations).toHaveLength(15);
     expect(migrations.every((migration) => /^[a-f0-9]{64}$/.test(migration.checksum))).toBe(true);
   } finally { await db.close(); }
 }, 60000);

@@ -56,7 +56,7 @@
 
 ## P8-T06 — Parallel graph execution and joins
 
-**Status:** Deferred expansion. The launch runtime supports sequential stages, conditional branches, approval gates, and bounded revision loops. It does not claim concurrent fan-out/fan-in execution.
+**Status:** Implemented on 2026-10-26 with Phase 9. Explicit fork/join, all/quorum, fail-fast/collect-all, per-node read-only sandboxing, 1–10 concurrency, deterministic merges, global human/input barriers, branch cancellation and durable active-attempt resumption are implemented. Project writers are exclusive, so full-workspace concurrent writes cannot conflict. See [the implementation report](./phase9-implementation-report.md) and [configuration guide](../../docs/runtime-reliability-and-parallel.md).
 
 - Add explicit fork, parallel branch, join, quorum, fail-fast, and collect-all semantics.
 - Isolate branch state, merge typed outputs deterministically, enforce concurrency budgets, and detect write conflicts.
@@ -120,7 +120,7 @@
 - [ ] PostgreSQL migration and rollback are proven with production-sized data.
 - [ ] Multi-instance execution remains idempotent and recoverable.
 - [ ] Organization ownership and RBAC are enforced end to end.
-- [ ] Parallel branches and joins are deterministic and safe.
+- [x] Parallel branches and joins are deterministic and safe within the documented read-only parallel / exclusive-writer policy.
 - [ ] Signed companion installation, updates, compatibility, and rollback pass.
 - [ ] Integrations and secrets remain least-privilege, isolated, redacted, and audited.
 - [ ] Production load, security, accessibility, disaster-recovery, canary, and rollback gates pass.

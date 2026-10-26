@@ -26,7 +26,7 @@ export default function RuntimeApprovalControl({ run, approval, onRunUpdated }: 
       const response = await fetch(`/api/runs/${encodeURIComponent(run.id)}/approval`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ nodeId: approval.nodeId, action, keyword, feedback, idempotencyKey })
+        body: JSON.stringify({ nodeId: approval.nodeId, approvalId: approval.id, action, keyword, feedback, idempotencyKey })
       });
       const result = await response.json() as { run?: WorkflowRun; error?: string; errors?: string[] };
       if (!response.ok || !result.run) throw new Error(result.errors?.join(' ') || result.error || 'The approval action could not be completed.');

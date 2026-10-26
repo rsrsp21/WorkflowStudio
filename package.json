@@ -13,6 +13,7 @@
     "scripts/workflow-studio-runtime.mjs",
     "scripts/studio-home.cjs",
     "scripts/project-deliverables.cjs",
+    "scripts/runtime-result-spool.cjs",
     "docs/local-runtime-companion.md",
     "README.md"
   ],
@@ -36,6 +37,7 @@
     "load:runtime-heartbeats": "node scripts/load-runtime-heartbeats.mjs",
     "qualify:multi-instance": "node scripts/qualify-multi-instance.mjs",
     "qualify:rollout": "node scripts/qualify-rollout.mjs",
+    "qualify:runtime": "node scripts/qualify-runtime-reliability.cjs",
     "launch:check": "node scripts/launch-preflight.mjs",
     "lint": "eslint src tests next.config.js vitest.config.mts eslint.config.mjs",
     "test": "vitest run",

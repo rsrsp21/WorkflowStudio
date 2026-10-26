@@ -8,7 +8,7 @@ Detailed execution tasks are organized in the [phases](./phases) folder.
 
 Current task status is tracked in [phase1-tasks.md](./phases/phase1-tasks.md), [phase2-tasks.md](./phases/phase2-tasks.md), [phase3-tasks.md](./phases/phase3-tasks.md), [phase4-tasks.md](./phases/phase4-tasks.md), [phase5-tasks.md](./phases/phase5-tasks.md), [phase6-tasks.md](./phases/phase6-tasks.md), [phase7-tasks.md](./phases/phase7-tasks.md), and [phase8-tasks.md](./phases/phase8-tasks.md).
 
-Runtime reliability follow-up is tracked in [phase9-tasks.md](./phases/phase9-tasks.md). It is planned, not implemented or qualified.
+Runtime reliability and the user-authorized parallel execution expansion are implemented. Local verification and operational release gates are tracked in [phase9-tasks.md](./phases/phase9-tasks.md) and [the implementation report](./phases/phase9-implementation-report.md).
 
 ## Phase status
 
@@ -21,8 +21,8 @@ Runtime reliability follow-up is tracked in [phase9-tasks.md](./phases/phase9-ta
 | Phase 5 | Complete | Independent lifecycle gates, explicit permission confirmations, editable harness/output/completion contracts, stale-write protection, idempotent mutations, strict runtime boundaries, resource ceilings, and edge-case regression coverage are complete. |
 | Phase 6 | Complete | Live and historical runs, cancellation/recovery, verification, exports, backup/restore, diagnostics, generic custom-gate workflows, paired local Codex action approvals, and all six Harness v2 layers are implemented and release-verified. |
 | Phase 7 | Complete | Mastra registration, execution, approvals, companion dispatch, cancellation/recovery, PostgreSQL snapshots, observability, migration, and P7-T07 through P7-T10 qualification are complete. |
-| Phase 8 | Launch baseline qualified | PostgreSQL, multi-instance coordination, organizations and RBAC, signed source-companion distribution, operations, load, and rollout qualification are implemented; parallel joins and managed integrations remain deferred expansions. |
-| Phase 9 | Planned | Single-authority run transitions, durable companion result delivery, completion reconciliation, timeout fencing, and failure-injection qualification. |
+| Phase 8 | Launch baseline qualified; parallel expansion implemented | PostgreSQL, multi-instance coordination, organizations/RBAC, source-companion distribution, operations and local rollout qualification are implemented. Fork/join execution is now implemented with Phase 9; managed integrations remain deferred. |
+| Phase 9 | Implementation complete; local qualification | Shared revision/lease/attempt fencing, durable companion delivery, transactional receipts, server-owned continuation, diagnostics, and parallel runtime integration. Production canary/promotion remain operational gates. |
 
 Historical completion and qualification entries above describe the tested baseline, not a guarantee that arbitrary live workflows are error-free. The observed completion-handoff failure on 2026-10-22 requires the Phase 9 follow-up before claiming this reliability gap is resolved.
 

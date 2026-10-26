@@ -20,6 +20,6 @@ describe('public edge controls', () => {
     const route = await import('@/src/app/api/health/route');
     const response = await route.GET();
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ status: 'ready', service: 'workflow-studio', schemaVersion: 2, release: { databaseSchemaVersion: 14, runtimeEngine: 'mastra', companion: { protocolVersion: 1, currentVersion: '0.1.1' } }, database: { provider: 'postgres', migrationCount: 14, quarantinedRecords: 0 } });
+    expect(await response.json()).toMatchObject({ status: 'ready', service: 'workflow-studio', schemaVersion: 2, release: { databaseSchemaVersion: 15, runtimeEngine: 'mastra', companion: { protocolVersion: 1, currentVersion: '0.2.0' } }, database: { provider: 'postgres', migrationCount: 15, quarantinedRecords: 0 } });
   });
 });

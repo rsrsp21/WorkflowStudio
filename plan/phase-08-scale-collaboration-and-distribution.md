@@ -2,7 +2,7 @@
 
 **Schedule:** Days 15–20
 
-**Status:** Launch baseline implemented and locally qualified for PostgreSQL persistence, multi-instance coordination, organization workflow sharing, RBAC, signed source-companion distribution, operations, load, and rollout checks. Parallel graph joins and managed connector infrastructure remain later expansion work. Company staging and governance gates remain before broad promotion.
+**Status:** Launch baseline implemented and locally qualified for PostgreSQL persistence, multi-instance coordination, organization workflow sharing, RBAC, source-companion distribution, operations, load, and rollout checks. Parallel graph joins were additionally implemented on 2026-10-26 with Phase 9 (see [implementation report](./phases/phase9-implementation-report.md)). Managed connector infrastructure remains deferred. Company staging and governance gates remain before broad promotion.
 
 ## Goal
 

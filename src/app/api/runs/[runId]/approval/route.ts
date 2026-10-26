@@ -10,6 +10,7 @@ import { createWorkspaceStores } from '@/src/storage/workspace-stores';
 import { studioPaths } from '@/scripts/studio-home.cjs';
 import { canPerformGovernedAction } from '@/src/domain/authorization';
 import { acquireRunExecutionLock, releaseRunExecutionLock, renewRunExecutionLock } from '@/src/storage/run-execution-lock';
+import { requestFingerprint } from '@/src/server/request-fingerprint';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,12 +27,12 @@ async function requestBody(request: Request) {
   }
 }
 
-async function handleApproval(request: Request, context: { params: Promise<{ runId: string }> }) {
+async function handleApproval(request: Request, context: { params: Promise<{ runId: string }> }, executionToken: string) {
   const user = await getRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
   if (!canPerformGovernedAction(user, 'decide-workflow-gate')) return NextResponse.json({ errors: ['Reviewer or administrator role is required to decide a workflow gate.'] }, { status: 403 });
   const { runId } = await context.params;
-  const repository = new RunRepository();
+  const repository = new RunRepository({ userId: user.id, runId, token: executionToken });
   const current = await repository.read(user.id, runId);
   if (!current) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
   const body = await requestBody(request);
@@ -50,7 +51,11 @@ async function handleApproval(request: Request, context: { params: Promise<{ run
     return NextResponse.json({ errors: ['This gate requires one of its configured outcomes. Choose one of the listed options.'] }, { status: 409 });
   }
   if (!actionKey || actionKey.length > 128) return NextResponse.json({ errors: ['Approval idempotency key is required and must not exceed 128 characters.'] }, { status: 400 });
+  const actionFingerprint = requestFingerprint({ nodeId, action, keyword, feedback, approvalId: body.approvalId });
+  if (current.actionReceipts?.[actionKey] && current.actionReceipts[actionKey] !== actionFingerprint) return NextResponse.json({ errors: ['This approval request key was already used for a different decision.'] }, { status: 409 });
   if ((current.processedActionKeys ?? []).includes(actionKey)) return NextResponse.json({ run: current, idempotentReplay: true });
+  const currentGate = current.approvalRecords.findLast((record) => record.nodeId === nodeId && !record.resumedAt);
+  if (body.approvalId !== undefined && body.approvalId !== currentGate?.id) return NextResponse.json({ errors: ['This approval belongs to an earlier gate or revision. Reload the current decision.'] }, { status: 409 });
 
   try {
     const actor = { id: user.id, name: user.name, role: user.role };
@@ -60,9 +65,14 @@ async function handleApproval(request: Request, context: { params: Promise<{ run
       const stores = createWorkspaceStores(process.env.WORKFLOW_STUDIO_DATA_DIR ?? studioPaths().data, user.id);
       const skills = await stores.skills.readAll();
       const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
-      const adapter = new LocalMastraAdapter({ executor: new CodexNodeExecutor(createCodexPlanningAdapter({ userId: user.id }), skills), store: repository });
+      const codexExecutor = new CodexNodeExecutor(createCodexPlanningAdapter({ userId: user.id }), skills);
+      const adapter = new LocalMastraAdapter({ executor: { execute: async (task) => {
+        await repository.assertExecutionOwnership();
+        return codexExecutor.execute(task);
+      } }, store: repository });
       try {
         await adapter.resume(user.id, runId, {
+          actionKey, actionFingerprint,
           nodeId,
           approvalId: current.approvalRecords.findLast((record) => record.nodeId === nodeId && !record.resumedAt)?.id ?? '',
           ...(action === 'choose' ? { keyword } : { decision: action as RuntimeApprovalDecision }),
@@ -82,7 +92,8 @@ async function handleApproval(request: Request, context: { params: Promise<{ run
         updated = await runtime.resumeApproval(user.id, runId, nodeId, actor);
       } else updated = await runtime.decideApproval(user.id, runId, nodeId, action as RuntimeApprovalDecision, actor, feedback);
     }
-    updated.processedActionKeys = [...(updated.processedActionKeys ?? []), actionKey];
+    updated.processedActionKeys = [...new Set([...(updated.processedActionKeys ?? []), actionKey])];
+    updated.actionReceipts = { ...updated.actionReceipts, [actionKey]: actionFingerprint };
     updated.updatedAt = new Date().toISOString();
     await repository.upsert(user.id, updated);
     await appendAuditEvent({ userId: user.id, actor, action: `workflow-gate.${String(action)}`, resourceType: 'run', resourceId: runId, decision: action === 'rejected' ? 'rejected' : 'approved', reason: feedback || undefined, correlationId: `${runId}:${actionKey}`, details: { nodeId, keyword: keyword || undefined } });
@@ -100,6 +111,6 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
   if (!lock) return NextResponse.json({ errors: ['The run is advancing. Wait for the current operation to finish.'] }, { status: 409 });
   const renewal = setInterval(() => { void renewRunExecutionLock(user.id, runId, lock).catch(() => undefined); }, 60_000);
   renewal.unref?.();
-  try { return await handleApproval(request, context); }
+  try { return await handleApproval(request, context, lock); }
   finally { clearInterval(renewal); await releaseRunExecutionLock(user.id, runId, lock); }
 }

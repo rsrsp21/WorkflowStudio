@@ -7,6 +7,7 @@ loadEnvConfig(process.cwd());
 const requiredTables = [
   'users', 'sessions', 'reviewer_assignments', 'organizations', 'organization_memberships', 'organization_invitations', 'organization_workflows', 'workflows', 'project_owners', 'runs', 'runtime_connections',
   'run_execution_locks',
+  'run_reconciliation',
   'runtime_jobs', 'runtime_job_events', 'runtime_tool_approvals', 'approved_adaptations',
   'rate_limit_buckets', 'tenant_workspace_records', 'audit_events', 'schema_migrations'
 ];
@@ -24,7 +25,8 @@ const expectedMigrations = new Map([
   [11, 'fc87d201a2949b930a9291e53c060afbe9b7991dd9480c1825ef5257cf745f53'],
   [12, '25d35724306d28e273b61ef5aa31f02397ba9a69b6689a9ff2ec8462e242bc19'],
   [13, '2cffb6069bb73c24db1090470fc4ae133ffc5a65088472a56f436bc9d310b364'],
-  [14, '6b4ac3f41502de95ef389847e4b70946b5c695cfeb3522bf419559848d9e80e9']
+  [14, '6b4ac3f41502de95ef389847e4b70946b5c695cfeb3522bf419559848d9e80e9'],
+  [15, 'a15f70427cdefd48f37b34c6539a9f45b585d53dc144ea65d215801b9cfe905b']
 ]);
 
 async function main() {
@@ -39,7 +41,7 @@ async function main() {
     const missingIndexes = requiredIndexes.filter((name) => !indexNames.has(name));
     const migrations = await client.query(`SELECT version, checksum FROM workflow_studio.schema_migrations ORDER BY version`);
     const versions = migrations.rows.map((row) => Number(row.version));
-    const missingMigrations = Array.from({ length: 14 }, (_, index) => index + 1).filter((version) => !versions.includes(version));
+    const missingMigrations = Array.from(expectedMigrations.keys()).filter((version) => !versions.includes(version));
     const checksumFailures = migrations.rows.filter((row) => expectedMigrations.get(Number(row.version)) !== row.checksum).map((row) => Number(row.version));
     const trigger = await client.query(`SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'workflow_studio' AND c.relname = 'audit_events' AND t.tgname = 'audit_events_no_update' AND NOT t.tgisinternal`);
     const failures = [

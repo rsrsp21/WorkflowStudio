@@ -41,6 +41,43 @@ async function durableRun() {
 }
 
 describe('Phase 4 durable events, artifacts, and recovery', () => {
+  it('fences expired execution owners at the transaction boundary and before dispatch', async () => {
+    const { user, run, repository } = await durableRun();
+    const { acquireRunExecutionLock, renewRunExecutionLock } = await import('@/src/storage/run-execution-lock');
+    const { RunRepository } = await import('@/src/storage/run-repository');
+    const { getDatabase } = await import('@/src/storage/async-database');
+    const first = await acquireRunExecutionLock(user.id, run.id);
+    const oldWriter = new RunRepository({ userId: user.id, runId: run.id, token: first! });
+    await oldWriter.assertExecutionOwnership();
+    await (await getDatabase()).run('UPDATE run_execution_locks SET expires_at = ? WHERE run_id = ?', ['2000-01-01T00:00:00Z', run.id]);
+    expect(await renewRunExecutionLock(user.id, run.id, first!)).toBe(false);
+    const takeover = await acquireRunExecutionLock(user.id, run.id);
+    expect(takeover).not.toBe(first);
+    await expect(oldWriter.assertExecutionOwnership()).rejects.toMatchObject({ code: 'RUN_STATE_CONFLICT' });
+    await expect(oldWriter.upsert(user.id, run)).rejects.toMatchObject({ code: 'RUN_STATE_CONFLICT' });
+    expect((await repository.read(user.id, run.id))?.stateRevision).toBe(run.stateRevision);
+    const newWriter = new RunRepository({ userId: user.id, runId: run.id, token: takeover! });
+    await expect(newWriter.upsert(user.id, run)).resolves.toMatchObject({ stateRevision: run.stateRevision! + 1 });
+  });
+
+  it('serializes metadata-only writes with revisions instead of silently losing one update', async () => {
+    const { user, run, repository } = await durableRun();
+    const first = await repository.read(user.id, run.id);
+    const second = await repository.read(user.id, run.id);
+    if (!first || !second) throw new Error('Saved run is missing.');
+    const revision = first.stateRevision!;
+    first.processedActionKeys = ['first'];
+    second.processedActionKeys = ['second'];
+    const results = await Promise.allSettled([repository.upsert(user.id, first), repository.upsert(user.id, second)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const failure = results.find((result) => result.status === 'rejected') as PromiseRejectedResult;
+    expect(failure.reason).toMatchObject({ code: 'RUN_STATE_CONFLICT' });
+    const saved = await repository.read(user.id, run.id);
+    expect(saved?.stateRevision).toBe(revision + 1);
+    expect(saved?.processedActionKeys).toHaveLength(1);
+    expect(await repository.read('another-user', run.id)).toBeNull();
+  });
+
   it('persists structured output, artifacts, provider metadata, and an append-only event journal', async () => {
     const { user, plan, run, repository } = await durableRun();
     const runtime = new SequentialRuntime(repository);

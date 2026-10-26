@@ -12,7 +12,8 @@ export function runtimeHarnessErrors(value: unknown, rootPath: string): string[]
   if (!['read-only', 'workspace', 'isolated'].includes(harness.sandboxMode)) errors.push('Execution sandbox is invalid.');
   if (!Number.isInteger(harness.maxRetries) || harness.maxRetries < 0 || harness.maxRetries > 10) errors.push('Retries must be between 0 and 10.');
   if (!Number.isInteger(harness.maxLoopIterations) || harness.maxLoopIterations < 1 || harness.maxLoopIterations > 100) errors.push('Loop limit must be between 1 and 100.');
-  if (harness.maxConcurrentNodes !== 1) errors.push('The current execution engine runs one step at a time.');
+  if (!Number.isInteger(harness.maxConcurrentNodes) || harness.maxConcurrentNodes < 1 || harness.maxConcurrentNodes > 10) errors.push('Concurrency must be between 1 and 10.');
+  if (harness.parallelFailureMode !== undefined && !['fail-fast', 'collect-all'].includes(harness.parallelFailureMode)) errors.push('Parallel failure mode is invalid.');
   if (!Array.isArray(harness.allowedTools) || harness.allowedTools.length > 100 || harness.allowedTools.some((tool) => typeof tool !== 'string' || !tool.trim()) || new Set(harness.allowedTools).size !== harness.allowedTools.length) errors.push('Allowed tools must be unique, non-empty names (up to 100).');
   if (!Array.isArray(harness.allowedWorkspacePaths) || harness.allowedWorkspacePaths.length !== 1 || typeof harness.allowedWorkspacePaths[0] !== 'string' || !isWithinWorkspaceRoot(harness.allowedWorkspacePaths[0], rootPath) || !isWithinWorkspaceRoot(rootPath, harness.allowedWorkspacePaths[0])) errors.push('Execution settings must retain the approved project root.');
   if (typeof harness.requireApprovalForDestructiveActions !== 'boolean') errors.push('The destructive-action approval setting is required.');

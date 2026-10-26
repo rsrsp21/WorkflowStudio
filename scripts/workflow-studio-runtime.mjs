@@ -1,5 +1,6 @@
 import { ensureStudioHome, assertStudioProject, studioRuntimeEnvironment, studioCodexInvocation } from './studio-home.cjs';
 import { createProjectDeliverables, loadArtifactSourceRoots } from './project-deliverables.cjs';
+import { createResultSpool } from './runtime-result-spool.cjs';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 let CONFIG_PATH;
 const RUNTIME_PACKAGE_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const COMPANION_PROTOCOL_VERSION = 1;
-const COMPANION_APP_VERSION = '0.1.1';
+const COMPANION_APP_VERSION = '0.2.0';
 let stopping = false;
 let shutdown = new AbortController();
 const activeClients = new Set();
@@ -24,6 +25,7 @@ function argumentsFrom(argv) {
     else if (key === '--server' && argv[index + 1]) values.server = argv[++index];
     else if (key === '--code' && argv[index + 1]) values.code = argv[++index];
     else if (key === '--name' && argv[index + 1]) values.name = argv[++index];
+    else if (key === '--reconcile' && argv[index + 1]) values.reconcile = argv[++index];
   }
   return values;
 }
@@ -383,7 +385,7 @@ export function codexRuntimePolicy(task) {
   };
 }
 
-async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, runtimeControl) {
+export async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, runtimeControl) {
   const cwd = await authorizedWorkingDirectory(task.cwd, allowedRoots);
   const deliverables = task.serviceName === 'workflow_studio_execution' ? await createProjectDeliverables({
     rootPath: cwd, writeAllowed: task.permission === 'workspace',
@@ -463,12 +465,30 @@ async function runCodexTask(task, allowedRoots, publishEvent, requestApproval, r
           }
         }
     })();
-    await Promise.race([completion, cancellation, leaseRenewal]);
+    let providerTimer;
+    try {
+      const executionTimeoutMs = Math.min(900_000, Math.max(1000, Number(task.executionTimeoutMs) || 900_000));
+      await Promise.race([completion, cancellation, leaseRenewal,
+        new Promise((_, reject) => { providerTimer = setTimeout(() => reject(new Error(`Provider execution exceeded ${executionTimeoutMs} ms.`)), executionTimeoutMs); })]);
+    } finally { if (providerTimer) clearTimeout(providerTimer); }
     finished = true;
     cancellationController.abort();
     const raw = finalMessage.trim() || streamedMessage.trim();
     if (!raw) throw new Error('Codex completed without a final structured message.');
-    return { raw: deliverables ? await deliverables.finish(raw) : raw, providerThreadId: threadId, account: accountResult.account };
+    const providerCompletedAt = new Date().toISOString();
+    try {
+      await runtimeControl.saveRaw?.({ raw, providerThreadId: threadId, timings: { providerCompletedAt } }, deliverables?.snapshot());
+    } catch (cause) {
+      const error = new Error(`Provider completed, but local result persistence failed: ${cause.message}. Repair local storage and reconcile this job before any retry.`);
+      error.providerCompleted = true;
+      throw error;
+    }
+    await publishEvent({ type: 'runtime.result.saved', message: 'Provider result is saved durably on the companion.', threadId }).catch(() => undefined);
+    const verificationStartedAt = new Date().toISOString();
+    const verifiedRaw = deliverables ? await deliverables.finish(raw) : raw;
+    const verificationCompletedAt = new Date().toISOString();
+    await publishEvent({ type: 'runtime.result.verified', message: 'Local result verification finished; uploading the saved result.', threadId }).catch(() => undefined);
+    return { raw: verifiedRaw, providerThreadId: threadId, account: accountResult.account, timings: { providerCompletedAt, verificationStartedAt, verificationCompletedAt } };
   } finally { finished = true; cancellationController?.abort(); client.stop(); }
 }
 
@@ -482,7 +502,7 @@ export async function probeCodexAccount(root) {
   } finally { client.stop(); }
 }
 
-async function probeCodexCapabilities(root) {
+export async function probeCodexCapabilities(root) {
   const cwd = await authorizedWorkingDirectory(root, [root]);
   const client = new AppServerClient(cwd, () => {});
   try {
@@ -509,6 +529,12 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
     return;
   }
   const configuration = await loadConfiguration(args);
+  const spool = await createResultSpool(path.join(home.home, 'runtime', 'results'), `${configuration.server}:${configuration.token}`);
+  if (args.reconcile) {
+    const entry = await spool.read(args.reconcile);
+    if (!entry || entry.stage !== 'blocked') throw new Error('No blocked result with this job id exists for the current paired identity.');
+    await spool.put(entry.job, entry.body, 'raw');
+  }
   let account = null;
   let capabilities = { supportedModels: [], supportedReasoningEfforts: [] };
   try { account = await probeCodexAccount(configuration.allowedRoots[0]); } catch (error) { console.warn(`Codex account check: ${error.message}`); }
@@ -537,21 +563,60 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
       }
   });
   const completeJob = async (job, result) => {
+    const saved = await spool.put(job, result);
     while (!stopping) {
       try {
         await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/complete`, configuration.token, { leaseId: job.leaseId, ...result });
+        await spool.acknowledge(job.id, saved.digest);
         return;
       } catch (error) {
-        if ([401, 403, 409, 426].includes(error.status)) throw error;
+        if (error.status >= 400 && error.status < 500 && error.status !== 429) throw error;
         onStatus({ status: 'reconnecting', message: 'Saving the completed task after a connection interruption.' });
         console.warn(`Runtime result upload: ${error.message}`);
         await delay(3000);
       }
     }
   };
-  try {
+  const recoverRawResult = async (job, body) => {
+    const task = job.payload;
+    const cwd = await authorizedWorkingDirectory(task.cwd, configuration.allowedRoots);
+    const delivery = task.serviceName === 'workflow_studio_execution' ? await createProjectDeliverables({
+      rootPath: cwd, writeAllowed: task.permission === 'workspace',
+      approvedSourceRoots: await loadArtifactSourceRoots(path.join(home.home, 'runtime', 'artifact-sources.json')),
+      inputs: task.artifactInputs ?? {}, trace: { runId: task.metadata.workflow_studio_run_id, taskId: task.metadata.workflow_studio_task_id,
+        nodeId: task.metadata.workflow_studio_node_id, sourcePlanId: task.metadata.workflow_studio_plan_id, workflowId: task.metadata.workflow_studio_workflow_id,
+        assignmentId: task.metadata.workflow_studio_assignment_id, projectId: task.metadata.workflow_studio_project_id }, baselineSnapshot: body.deliveryBaseline
+    }) : undefined;
+    const result = body.result;
+    const verificationStartedAt = new Date().toISOString();
+    const raw = delivery ? await delivery.finish(result.raw) : result.raw;
+    await completeJob(job, { result: { ...result, raw, timings: { ...result.timings, verificationStartedAt, verificationCompletedAt: new Date().toISOString() } } });
+  };
+  const blockSavedResult = async (job, body) => {
+    if (body) await spool.put(job, body, 'blocked');
+    await request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/events`, configuration.token,
+      { leaseId: job.leaseId, sequence: null, event: { type: 'runtime.delivery.blocked', message: 'Provider completed; local persistence or verification needs repair. Regeneration is blocked.' } }).catch(() => undefined);
+    onStatus({ status: 'error', message: `Result ${job.id} needs local persistence/verification repair. ${body ? `Correct the files/configuration, then use --reconcile ${job.id}.` : 'Local persistence failed; inspect the provider thread and original files before explicitly retrying.'} Provider work was not repeated.` });
+  };
+  const activeJobs = new Set();
+  async function workLoop(index) {
   while (!stopping) {
     try {
+      for (const saved of index === 0 ? await spool.pending() : []) {
+        if (saved.stage === 'blocked' || activeJobs.has(saved.job.id)) continue;
+        try {
+          if (saved.stage === 'raw') await recoverRawResult(saved.job, saved.body);
+          else await completeJob(saved.job, saved.body);
+        }
+        catch (error) {
+          if (error.status === 401 || error.status === 403 || error.status === 426) throw error;
+          if (saved.stage === 'raw' && !error.status) {
+            await blockSavedResult(saved.job, saved.body);
+          } else if (error.status !== 409) throw error;
+          // Keep stale-lease results for explicit reconciliation or a reclaimed
+          // lease of the same job. Never deliver them to another task.
+        }
+      }
       await request(configuration.server, '/api/runtime/agent/heartbeat', configuration.token, {
         authMode: account?.type === 'chatgpt' ? 'chatgpt' : 'unavailable',
         codexAccountLabel: account?.email || account?.planType || undefined,
@@ -560,6 +625,7 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
         ,...capabilities
       });
       onStatus({ status: account?.type === 'chatgpt' ? 'online' : 'sign-in-required', accountLabel: account?.email || account?.planType || '', server: configuration.server });
+      await spool.assertCapacity();
       const { job } = await request(configuration.server, '/api/runtime/agent/jobs/next', configuration.token, {});
       if (!job) {
         // Periodically reconcile the durable queue even when a notification is lost.
@@ -568,6 +634,18 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
         });
         continue;
       }
+      activeJobs.add(job.id);
+      try {
+      const savedResult = await spool.read(job.id);
+      if (savedResult?.stage === 'verified') {
+        await completeJob(job, savedResult.body);
+        continue;
+      }
+      if (savedResult?.stage === 'raw') {
+        await recoverRawResult(job, savedResult.body);
+        continue;
+      }
+      if (savedResult?.stage === 'blocked') throw new Error('This saved result requires manual reconciliation; provider work will not be repeated.');
       onStatus({ status: 'working', message: 'Running a workflow task.' });
       let sequence = 0;
       const publishEvent = (event) => request(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}/events`, configuration.token, { leaseId: job.leaseId, sequence: sequence++, event });
@@ -604,15 +682,25 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
             server: configuration.server,
             token: configuration.token,
             jobId: job.id,
+            saveRaw: async (result, deliveryBaseline) => { await spool.put(job, { result, deliveryBaseline }, 'raw'); },
             renewLease: async () => (await readRequest(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}?leaseId=${encodeURIComponent(job.leaseId)}`, configuration.token)).job.status === 'cancelled'
           }
         );
         account = result.account;
-        await completeJob(job, { result: { raw: result.raw, providerThreadId: result.providerThreadId } });
+        await completeJob(job, { result: { raw: result.raw, providerThreadId: result.providerThreadId, timings: result.timings } });
       } catch (error) {
+        // A verified result belongs to delivery, not another provider attempt.
+        // Keep it durable on upload/acknowledgement failure.
+        const pendingResult = await spool.read(job.id);
+        if (pendingResult?.stage === 'verified') throw error;
+        if (pendingResult?.stage === 'raw' || error.providerCompleted) {
+          await blockSavedResult(job, pendingResult?.body);
+          continue;
+        }
         const current = await readRequest(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}`, configuration.token).catch(() => null);
         if (current?.job?.status !== 'cancelled' && current?.job?.leaseId === job.leaseId) await completeJob(job, { error: error instanceof Error ? error.message : 'Local runtime task failed.' });
       }
+      } finally { activeJobs.delete(job.id); }
     } catch (error) {
       if (stopping) break;
       if (error.status === 401 || error.status === 403) { onStatus({ status: 'error', paired: false, message: 'This connection is no longer authorized. Generate a new pairing code on your website.' }); stopRuntime(); break; }
@@ -622,7 +710,10 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
       await delay(3_000);
     }
   }
-  } finally { stopHeartbeat(); }
+  }
+  const concurrency = Math.min(10, Math.max(1, Number(process.env.WORKFLOW_STUDIO_COMPANION_CONCURRENCY) || 4));
+  try { await Promise.all(Array.from({ length: concurrency }, (_, index) => workLoop(index))); }
+  finally { stopHeartbeat(); }
 }
 
 export function stopRuntime() {

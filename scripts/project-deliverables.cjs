@@ -55,14 +55,21 @@ async function createProjectDeliverables(context) {
       }
     }
   }
-  if (context.writeAllowed) for (const source of sources) {
+  if (context.baselineSnapshot !== undefined) {
+    if (!Array.isArray(context.baselineSnapshot) || context.baselineSnapshot.length > 10000) throw new Error('Saved artifact baseline is invalid.');
+    for (const entry of context.baselineSnapshot) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || typeof entry[1] !== 'string'
+        || !sources.some((source) => inside(path.resolve(entry[0]), source))) throw new Error('Saved artifact baseline escapes its approved source.');
+      baseline.set(entry[0], entry[1]);
+    }
+  } else if (context.writeAllowed) for (const source of sources) {
     try {
       if (!inside(await fs.realpath(source), await fs.realpath(path.dirname(source)))) throw new Error('Artifact source folder escapes its configured parent.');
       await scan(source);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
 
-  return { async finish(raw) { try {
+  return { snapshot() { return [...baseline]; }, async finish(raw) { try {
     const cleaned = raw.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
     let response;
     try { response = JSON.parse(cleaned); } catch { throw new Error('Focused task did not return valid JSON.'); }

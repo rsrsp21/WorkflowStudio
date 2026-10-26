@@ -9,6 +9,7 @@ import { ownedProjectIds, claimProjectOwnership, projectOwnerId } from './projec
 import { RunRepository } from './run-repository';
 import { WorkflowRepository } from './workflow-repository';
 import { createWorkspaceStores } from './workspace-stores';
+import { requestFingerprint } from '@/src/server/request-fingerprint';
 
 export const USER_BACKUP_SCHEMA_VERSION = 1;
 
@@ -85,6 +86,13 @@ export async function restoreUserBackup(userId: string, value: unknown) {
   for (const storedRun of value.runs) {
     const run = hydrateWorkflowRun({ ...storedRun, userId });
     run.compiledWorkflow.harnessV2.governanceAndSecurity.ownerUserId = userId;
+    const existing = await runs.read(userId, run.id);
+    if (existing) {
+      if (requestFingerprint({ ...existing, stateRevision: 0 }) !== requestFingerprint({ ...run, stateRevision: 0 })) throw new Error('Restore cannot overwrite an existing run with different retained evidence.');
+      continue;
+    }
+    run.stateRevision = 0;
+    run.executionRequested = false;
     await runs.upsert(userId, run);
   }
   return { workflows: value.workflows.length, projects: value.projects.length, skills: value.skills.length, assignments: value.assignments.length, runs: value.runs.length };

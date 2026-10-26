@@ -195,7 +195,7 @@ The companion initiates outbound HTTPS requests. It does not require an inbound 
 
 ### Continuous execution and recovery
 
-After starting a run, the runner continues through ordinary steps and approved automatic retries without another click. Input and approval gates still pause for a real user decision. If an active task finishes through live events, or an already-running run page is reopened, browser-side continuation picks up the saved state. Keep the page open for client-driven continuation; this is not a guarantee of unattended execution after the browser closes.
+After starting a run on the updated app with companion 0.2.0 or later, a durable server coordinator continues authorized work through ordinary steps and approved retries. Input and approval gates still pause for a real user decision. The browser may close while the always-running Node server and companion continue. Historical runs without execution authorization retain their previous manual continuation behavior. See [durable execution and parallel configuration](./runtime-reliability-and-parallel.md) for recovery, limits, and rollout requirements.
 
 Unchosen cyclic branches are pruned by live reachability, so they cannot hold a shared terminal node pending forever. Browser and server no-progress guards reject repeated unchanged states instead of flooding the execution API. Rate-limited execution stops automatic requests, displays the retry time, and preserves completed work.
 
@@ -203,7 +203,7 @@ For a genuine tool failure, use **Retry failed step**. For a validation that rej
 
 Users can still sign in and view persisted workflows, assignments, approvals, run history, and monitoring data. Local project inspection, installed-skill discovery, planning, and execution remain unavailable until that user's companion reconnects.
 
-An active stage whose companion process stopped is displayed as interrupted. After reconnecting, use **Recover interrupted node**. Completed stages and append-only events are not replayed. A cancelled run cannot be resumed or overwritten by a late companion result.
+After reconnecting, saved companion results replay without running the provider again. If the companion stopped before saving a result, inspect the interrupted stage before explicit recovery. Durable execution does not automatically reclaim an uncertain leased provider task. Completed stages and append-only events are preserved. A cancelled run cannot be resumed or overwritten by a late companion result.
 
 ## Backups, retention, and diagnostics
 

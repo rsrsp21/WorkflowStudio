@@ -1,6 +1,6 @@
 # Phase 9: Runtime State and Completion Reliability
 
-**Status:** Planned; implementation has not started.
+**Status:** Implementation complete on 2026-10-26; local qualification is recorded in [the implementation report](./phases/phase9-implementation-report.md). Production deployment canary and release-owner promotion remain separate operational gates.
 
 **Created:** 2026-10-22.
 
@@ -59,7 +59,7 @@ The existing generic runner can remain if it obeys this contract. Do not reimple
 - No implicit access to private tool caches. Only explicitly declared artifacts and approved source roots may be delivered.
 - Spool records stay local, contain no authentication tokens, have restrictive permissions, bounded size, retention, and a documented cleanup/recovery policy.
 - Do not mutate or restart existing live runs during implementation or qualification without user authorization.
-- Do not replace Mastra, add parallel graph joins, or expand external integrations in this phase.
+- Retain Mastra and keep external integrations outside scope. The user additionally authorized P8-T06 parallel graph execution on 2026-10-26; it is implemented alongside this reliability boundary.
 
 ## Acceptance and release gate
 
@@ -73,3 +73,5 @@ The existing generic runner can remain if it obeys this contract. Do not reimple
 - Publish stage timing evidence before attributing delays to Mastra or claiming a performance improvement.
 
 See [Phase 9 tasks](./phases/phase9-tasks.md) for implementation order and completion evidence.
+
+Investigation evidence and the lifecycle-writer inventory are recorded in [the P9-T01 investigation](./phases/phase9-completion-investigation.md).

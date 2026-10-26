@@ -21,13 +21,18 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
   const renewal = setInterval(() => { void renewRunExecutionLock(user.id, runId, lock).catch(() => undefined); }, 60_000);
   renewal.unref?.();
   try {
+    const runs = new RunRepository({ userId: user.id, runId, token: lock });
     const current = await runs.read(user.id, runId);
     if (!current) return NextResponse.json({ error: 'Run was not found.' }, { status: 404 });
     if (current.mastra) {
       const stores = createWorkspaceStores(process.env.WORKFLOW_STUDIO_DATA_DIR ?? studioPaths().data, user.id);
       const skills = await stores.skills.readAll();
       const { LocalMastraAdapter } = await import('@/src/adapters/mastra-adapter');
-      const adapter = new LocalMastraAdapter({ executor: new CodexNodeExecutor(createCodexPlanningAdapter({ userId: user.id }), skills), store: runs });
+      const codexExecutor = new CodexNodeExecutor(createCodexPlanningAdapter({ userId: user.id }), skills);
+      const adapter = new LocalMastraAdapter({ executor: { execute: async (task) => {
+        await runs.assertExecutionOwnership();
+        return codexExecutor.execute(task);
+      } }, store: runs });
       try { await adapter.recover(user.id, runId); }
       finally { await adapter.close(); }
       const updated = await runs.read(user.id, runId);

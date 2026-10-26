@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { RuntimeConnection, RuntimeJob, RuntimeJobKind, RuntimePairing, RuntimeToolApproval, RuntimeToolApprovalDecision, RuntimeToolApprovalKind } from '@/src/domain/runtime-connection';
 import { COMPANION_PROTOCOL_VERSION, RUNTIME_JOB_LEASE_MS, RUNTIME_ONLINE_WINDOW_MS, RUNTIME_PAIRING_DURATION_MS } from '@/src/domain/runtime-connection';
 import { getDatabase } from './async-database';
+import { applyRuntimeResult, recordRuntimeDeliveryStage } from './runtime-result-application';
+import { requestFingerprint } from '@/src/server/request-fingerprint';
 
 type ConnectionRow = {
   id: string; user_id: string; name: string; pairing_code_hash: string | null; pairing_expires_at: string | null;
@@ -16,6 +18,7 @@ type JobRow = {
   id: string; user_id: string; connection_id: string; kind: RuntimeJobKind; payload: string; status: RuntimeJob['status'];
   run_id: string | null; task_id: string | null; node_id: string | null;
   execution_key: string | null;
+  first_leased_at?: string | null;
   lease_id: string | null; leased_at: string | null; result: string | null; error: string | null; created_at: string; updated_at: string; completed_at: string | null;
 };
 
@@ -193,11 +196,15 @@ export async function enqueueRuntimeJob(userId: string, connectionId: string, ki
 export async function leaseNextRuntimeJob(connectionId: string, now = new Date()): Promise<RuntimeJob | null> {
   const db = await getDatabase();
   const staleBefore = new Date(now.getTime() - RUNTIME_JOB_LEASE_MS).toISOString();
-  await db.run("UPDATE runtime_jobs SET status = 'queued', lease_id = NULL, leased_at = NULL, updated_at = ? WHERE connection_id = ? AND status = 'leased' AND leased_at < ?", [now.toISOString(), connectionId, staleBefore]);
+  await db.run(`UPDATE runtime_jobs SET status = 'queued', lease_id = NULL, leased_at = NULL, updated_at = ?
+    WHERE connection_id = ? AND status = 'leased' AND leased_at < ?
+      AND NOT (kind = 'focused-task' AND COALESCE(safe_jsonb(payload)->>'durableResults', 'false') = 'true') AND NOT EXISTS (
+      SELECT 1 FROM runtime_job_events WHERE job_id = runtime_jobs.id AND safe_jsonb(payload)->>'type' = 'turn/completed'
+      AND safe_jsonb(payload)->>'message' = 'Codex turn completed.')`, [now.toISOString(), connectionId, staleBefore]);
   const leaseId = `lease_${randomUUID()}`;
-  const leased = await db.get<JobRow>(`UPDATE runtime_jobs SET status = 'leased', lease_id = ?, leased_at = ?, updated_at = ?
+  const leased = await db.get<JobRow>(`UPDATE runtime_jobs SET status = 'leased', lease_id = ?, first_leased_at = COALESCE(first_leased_at, ?), leased_at = ?, updated_at = ?
     WHERE id = (SELECT id FROM runtime_jobs WHERE connection_id = ? AND status = 'queued' ORDER BY created_at ASC FOR UPDATE SKIP LOCKED LIMIT 1)
-    AND status = 'queued' RETURNING *`, [leaseId, now.toISOString(), now.toISOString(), connectionId]);
+    AND status = 'queued' RETURNING *`, [leaseId, now.toISOString(), now.toISOString(), now.toISOString(), connectionId]);
   return leased ? publicJob(leased) : null;
 }
 
@@ -209,13 +216,17 @@ export async function renewRuntimeJobLease(connectionId: string, jobId: string, 
   return Boolean((await (await getDatabase()).run("UPDATE runtime_jobs SET leased_at = ?, updated_at = ? WHERE id = ? AND connection_id = ? AND lease_id = ? AND status = 'leased'", [now.toISOString(), now.toISOString(), jobId, connectionId, leaseId])).changes);
 }
 
-export async function appendRuntimeJobEvent(connectionId: string, jobId: string, leaseId: string, sequence: number, payload: unknown, now = new Date()): Promise<boolean> {
+export async function appendRuntimeJobEvent(connectionId: string, jobId: string, leaseId: string, sequence: number | null, payload: unknown, now = new Date()): Promise<boolean> {
   const db = await getDatabase();
-  const owned = await db.get("SELECT id FROM runtime_jobs WHERE id = ? AND connection_id = ? AND lease_id = ? AND status = 'leased'", [jobId, connectionId, leaseId]);
-  if (!owned) return false;
-  await db.run('INSERT INTO runtime_job_events (job_id, sequence, payload, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', [jobId, sequence, JSON.stringify(payload), now.toISOString()]);
-  await db.run("SELECT pg_notify('workflow_studio_runtime_job_updates', ?)", [jobId]).catch(() => undefined);
-  return true;
+  return db.transaction(async (tx) => {
+    const owned = await tx.get<JobRow>("SELECT * FROM runtime_jobs WHERE id = ? AND connection_id = ? AND lease_id = ? AND status = 'leased' FOR UPDATE", [jobId, connectionId, leaseId]);
+    if (!owned) return false;
+    if (sequence === null) sequence = Number((await tx.get<{ next: number }>('SELECT COALESCE(MAX(sequence), -1) + 1 AS next FROM runtime_job_events WHERE job_id = ?', [jobId]))?.next ?? 0);
+    const added = await tx.run('INSERT INTO runtime_job_events (job_id, sequence, payload, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', [jobId, sequence, JSON.stringify(payload), now.toISOString()]);
+    if (added.changes) await recordRuntimeDeliveryStage(tx, owned, payload);
+    await tx.run("SELECT pg_notify('workflow_studio_runtime_job_updates', ?)", [jobId]);
+    return true;
+  });
 }
 
 export async function listRuntimeJobEvents(userId: string, jobId: string, afterSequence = -1): Promise<Array<{ sequence: number; payload: unknown }>> {
@@ -227,18 +238,28 @@ export async function listRuntimeJobEvents(userId: string, jobId: string, afterS
 }
 
 export async function completeRuntimeJob(connectionId: string, jobId: string, leaseId: string, outcome: { result?: unknown; error?: string }, now = new Date()): Promise<boolean> {
-  const status = outcome.error ? 'failed' : 'completed';
   const db = await getDatabase();
-  const update = await db.run(`UPDATE runtime_jobs SET status = ?, result = ?, error = ?, updated_at = ?, completed_at = ?
-    WHERE id = ? AND connection_id = ? AND lease_id = ? AND status = 'leased'`, [status, outcome.result === undefined ? null : JSON.stringify(outcome.result), outcome.error ?? null, now.toISOString(), now.toISOString(), jobId, connectionId, leaseId]);
-  if (update.changes) {
-    await db.run("SELECT pg_notify('workflow_studio_runtime_job_updates', ?)", [jobId]).catch(() => undefined);
+  const fingerprint = requestFingerprint(outcome);
+  return db.transaction(async (tx) => {
+    const job = await tx.get<JobRow & { result_digest?: string }>('SELECT * FROM runtime_jobs WHERE id = ? AND connection_id = ? FOR UPDATE', [jobId, connectionId]);
+    if (!job) return false;
+    if (job.status === 'completed' || job.status === 'failed') {
+      if (job.result_digest) return job.result_digest === fingerprint;
+      return requestFingerprint({ ...(job.result ? { result: JSON.parse(job.result) } : {}), ...(job.error ? { error: job.error } : {}) }) === fingerprint;
+    }
+    if (job.lease_id !== leaseId) return false;
+    if (job.status !== 'leased') return false;
+    const applied = job.kind === 'focused-task' ? await applyRuntimeResult(tx, job, outcome) : {};
+    if (applied.stale) return false;
+    const error = applied.error ?? outcome.error;
+    const update = await tx.run(`UPDATE runtime_jobs SET status = ?, result = ?, error = ?, result_digest = ?, applied_revision = ?, updated_at = ?, completed_at = ?
+      WHERE id = ? AND connection_id = ? AND lease_id = ? AND status = 'leased'`,
+    [error ? 'failed' : 'completed', outcome.result === undefined ? null : JSON.stringify(outcome.result), error ?? null, fingerprint,
+      applied.revision ?? null, now.toISOString(), now.toISOString(), jobId, connectionId, leaseId]);
+    if (!update.changes) throw new Error('Runtime completion lost its fenced lease.');
+    await tx.run("SELECT pg_notify('workflow_studio_runtime_job_updates', ?)", [jobId]);
     return true;
-  }
-  const existing = await db.get<{ status: string; lease_id: string | null; result: string | null; error: string | null }>('SELECT status, lease_id, result, error FROM runtime_jobs WHERE id = ? AND connection_id = ?', [jobId, connectionId]);
-  if (!existing || existing.lease_id !== leaseId || existing.status !== status) return false;
-  const expectedResult = outcome.result === undefined ? null : JSON.stringify(outcome.result);
-  return existing.result === expectedResult && existing.error === (outcome.error ?? null);
+  });
 }
 
 export async function getRuntimeJob(userId: string, jobId: string): Promise<RuntimeJob | null> {
@@ -250,8 +271,9 @@ export async function listRuntimeJobDiagnosticsForRun(userId: string, runId: str
   const rows = await (await getDatabase()).all<JobRow>('SELECT * FROM runtime_jobs WHERE user_id = ? AND run_id = ? ORDER BY created_at ASC', [userId, runId]);
   return rows.map((row) => {
     const payload = parseJson<{ metadata?: Record<string, string> }>(row.payload, {});
-    const result = parseJson<{ providerThreadId?: unknown }>(row.result, {});
-    const leasedAt = row.leased_at ? Date.parse(row.leased_at) : undefined;
+    const result = parseJson<{ providerThreadId?: unknown; timings?: { providerCompletedAt?: string; verificationStartedAt?: string; verificationCompletedAt?: string } }>(row.result, {});
+    const span = (start?: string, end?: string) => start && end && Number.isFinite(Date.parse(start)) && Number.isFinite(Date.parse(end)) ? Math.max(0, Date.parse(end) - Date.parse(start)) : undefined;
+    const leasedAt = row.first_leased_at || row.leased_at ? Date.parse(row.first_leased_at ?? row.leased_at!) : undefined;
     const completedAt = row.completed_at ? Date.parse(row.completed_at) : undefined;
     return {
       jobId: row.id,
@@ -267,6 +289,9 @@ export async function listRuntimeJobDiagnosticsForRun(userId: string, runId: str
       completedAt: row.completed_at ?? undefined,
       queueTimeMs: leasedAt === undefined ? undefined : Math.max(0, leasedAt - Date.parse(row.created_at)),
       executionTimeMs: leasedAt === undefined || completedAt === undefined ? undefined : Math.max(0, completedAt - leasedAt),
+      providerTimeMs: span(row.first_leased_at ?? row.leased_at ?? undefined, result.timings?.providerCompletedAt),
+      verificationTimeMs: span(result.timings?.verificationStartedAt, result.timings?.verificationCompletedAt),
+      deliveryTimeMs: span(result.timings?.verificationCompletedAt, row.completed_at ?? undefined),
       providerThreadId: typeof result.providerThreadId === 'string' ? result.providerThreadId : undefined,
       failure: row.error ? String(redactRuntimeValue(row.error)).slice(0, 2000) : undefined
     };

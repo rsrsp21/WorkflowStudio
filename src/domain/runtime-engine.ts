@@ -6,6 +6,7 @@ import { failedStepForRetry } from './failed-step-retry';
 import { revisionBudgetBlocker } from './approval-revision-budget';
 import { workflowEntryNodeIds } from './models';
 import { rejectedValidationForRecheck } from './rejected-validation';
+import { assertNodeAttempt, RunStateConflictError, type NodeAttemptFence } from './run-transition-service';
 
 export interface FocusedNodeTask {
   runId: string;
@@ -61,12 +62,12 @@ class RuntimeContractError extends Error {
   readonly failureKind: RuntimeFailureKind = 'validation';
 }
 
-function classifyExecutionError(error: unknown): RuntimeFailureKind {
+export function classifyExecutionError(error: unknown): RuntimeFailureKind {
   if (error instanceof RuntimeContractError) return error.failureKind;
   const message = error instanceof Error ? error.message.toLowerCase() : '';
   if (message.includes('missing context') || message.includes('context is missing')) return 'missing-context';
   if (message.includes('outside the approved') || message.includes('permission') || message.includes('workspace boundary') || message.includes('blocked action')) return 'blocked-action';
-  if (message.includes('focused node output') || message.includes('codex returned invalid json') || message.includes('schema')) return 'validation';
+  if (message.includes('focused node output') || message.includes('codex returned invalid json') || message.includes('schema') || message.includes('verification failed')) return 'validation';
   if (message.includes('rejected by human') || message.includes('human rejection')) return 'human-rejection';
   return 'tool';
 }
@@ -186,6 +187,11 @@ export function resolveNodeInput(run: WorkflowRun, nodeId: string): Record<strin
 
 function dependenciesResolved(run: WorkflowRun, nodeId: string) {
   const edges = incoming(run, nodeId);
+  const node = nodeDefinition(run, nodeId);
+  if (node.type === 'join' && node.joinMode === 'quorum') {
+    return edges.filter((edge) => edge.status === 'selected' && nodeState(run, edge.from).status === 'completed').length >= (node.joinQuorum ?? 1)
+      || edges.every((edge) => edge.status !== 'pending') && edges.some((edge) => edge.status === 'selected');
+  }
   if (!edges.length) return true;
   if (!edges.some((edge) => edge.status === 'selected')) return false;
   return edges.filter((edge) => !isBackEdge(run, edge)).every((edge) => edge.status !== 'pending');
@@ -219,8 +225,17 @@ function rejectSkippedPaths(run: WorkflowRun) {
 export function nextRunnableNode(source: WorkflowRun): CompiledWorkflowNode | null {
   const run = copyRun(source);
   rejectSkippedPaths(run);
-  if (run.nodeRuns.some((node) => node.status === 'running' || node.status === 'waiting-approval')) return null;
-  return run.compiledWorkflow.nodes.find((node) => nodeState(run, node.id).status === 'pending' && dependenciesResolved(run, node.id)) ?? null;
+  const active = run.nodeRuns.filter((node) => node.status === 'running');
+  if (run.pendingInput || run.nodeRuns.some((node) => node.status === 'waiting-approval') || active.length >= executionHarness(run).maxConcurrentNodes) return null;
+  const eligible = run.compiledWorkflow.nodes.filter((node) => nodeState(run, node.id).status === 'pending' && dependenciesResolved(run, node.id));
+  const writes = (node: CompiledWorkflowNode) => !node.readOnly && !['fork', 'join'].includes(node.type) && executionHarness(run).sandboxMode === 'workspace';
+  const cyclic = (node: CompiledWorkflowNode) => outgoing(run, node.id).some((edge) => graphPath(run, edge.to, node.id));
+  if (active.some((state) => writes(nodeDefinition(run, state.nodeId)) || cyclic(nodeDefinition(run, state.nodeId)))) return null;
+  return eligible.find((node) => {
+    if (active.length && (writes(node) || cyclic(node) || node.requiresApproval || ['approval', 'loop', 'success', 'failure'].includes(node.type))) return false;
+    if (['success', 'failure'].includes(node.type) && run.nodeRuns.some((state) => state.status === 'pending' && !['success', 'failure'].includes(nodeDefinition(run, state.nodeId).type))) return false;
+    return true;
+  }) ?? null;
 }
 
 function focusedTask(run: WorkflowRun, node: CompiledWorkflowNode, state: NodeRun): FocusedNodeTask {
@@ -249,6 +264,10 @@ function focusedTask(run: WorkflowRun, node: CompiledWorkflowNode, state: NodeRu
   };
 }
 
+export function focusedTaskForRun(run: WorkflowRun, nodeId: string): FocusedNodeTask {
+  return focusedTask(run, nodeDefinition(run, nodeId), nodeState(run, nodeId));
+}
+
 export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOString()): RuntimeTransition {
   if (!['compiled', 'running'].includes(source.status)) throw new Error(`Run cannot advance from ${source.status}.`);
   const run = copyRun(source);
@@ -273,11 +292,13 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
   state.artifactIds = [];
   state.providerThreadId = undefined;
   state.runtimeJobId = undefined;
+  state.deliveryStage = 'executing';
   state.runtimeConnectionId = undefined;
   state.error = undefined;
   state.failureKind = undefined;
   state.approvalGranted = false;
   state.executionSettings = { revision: run.executionConfiguration?.revision ?? 0, modelSettings: executionModelSettings(run, node), harness: structuredClone(executionHarness(run)) };
+  if (node.readOnly || node.type === 'fork' || node.type === 'join') state.executionSettings.harness.sandboxMode = 'read-only';
   if ((node.requiresApproval || node.type === 'approval') && !approvalGranted) {
     state.status = 'waiting-approval';
     run.status = 'paused';
@@ -287,11 +308,37 @@ export function startNextNode(source: WorkflowRun, timestamp = new Date().toISOS
     return { run: at(run, timestamp), nodeRun: structuredClone(state), task: focusedTask(run, node, state), kind: 'waiting-approval' };
   }
   state.status = 'running';
+  if (node.type === 'join' && node.joinMode === 'quorum') {
+    const parents = incoming(run, node.id);
+    const successes = parents.filter((edge) => edge.status === 'selected' && nodeState(run, edge.from).status === 'completed');
+    for (const candidate of run.nodeRuns) {
+      if (successes.length < (node.joinQuorum ?? 1)) break;
+      if (candidate.nodeId === node.id || !['pending', 'running'].includes(candidate.status) || !graphPath(run, candidate.nodeId, node.id)) continue;
+      candidate.status = 'skipped'; candidate.completedAt = timestamp;
+      candidate.error = 'Branch not selected by the completed join quorum.';
+      for (const edge of outgoing(run, candidate.nodeId)) if (edge.status === 'pending') edge.status = 'rejected';
+    }
+  }
   run.runtimeWaiting = undefined;
   run.status = 'running';
   const settings = state.executionSettings.modelSettings;
   appendRunEvent(run, { type: 'node.started', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} started with ${settings.model} (${settings.reasoningEffort}).`, data: { attempt: state.attempt, iteration: state.iteration, ...settings, executionSettingsRevision: state.executionSettings.revision, harness: state.executionSettings.harness } });
   return { run: at(run, timestamp), nodeRun: structuredClone(state), task: focusedTask(run, node, state), kind: 'started' };
+}
+
+/** Control nodes execute locally and deterministically, never through a model. */
+export function nativeNodeResult(run: WorkflowRun, nodeId: string): NodeExecutionResult | undefined {
+  const node = nodeDefinition(run, nodeId);
+  if (node.type === 'fork') return { output: {}, summary: 'Parallel branches released.' };
+  if (node.type !== 'join') return undefined;
+  if (node.joinMode === 'quorum' && incoming(run, nodeId).filter((edge) => edge.status === 'selected' && nodeState(run, edge.from).status === 'completed').length < (node.joinQuorum ?? 1)) throw new RuntimeContractError('The required join quorum was not reached.');
+  const parents = run.compiledWorkflow.nodes.filter((candidate) => candidate.id !== nodeId && graphPath(run, candidate.id, nodeId)
+    && ['completed', 'failed', 'skipped'].includes(nodeState(run, candidate.id).status));
+  const branches = Object.fromEntries(parents.map((parent) => {
+    const state = nodeState(run, parent.id);
+    return [parent.id, { status: state.status, output: state.output ?? {}, ...(state.error ? { error: state.error } : {}) }];
+  }));
+  return { output: { [node.outputKeys[0]]: branches }, summary: 'Branch results merged in definition order.' };
 }
 
 function finishRunAtTerminal(run: WorkflowRun, node: CompiledWorkflowNode) {
@@ -508,7 +555,14 @@ export function failNode(source: WorkflowRun, nodeId: string, error: string, tim
     return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'retried' };
   }
   state.status = 'failed';
+  if (executionHarness(run).parallelFailureMode === 'collect-all' && failureKind === 'tool' && run.compiledWorkflow.nodes.some((candidate) => candidate.type === 'join' && graphPath(run, node.id, candidate.id))) {
+    for (const edge of outgoing(run, node.id)) edge.status = nodeDefinition(run, edge.to).type === 'join' ? 'selected' : 'rejected';
+    rejectSkippedPaths(run);
+    appendRunEvent(run, { type: 'node.failed', timestamp, nodeId, taskId: state.taskId, message: `${node.name} failed; collecting remaining branches.`, data: { attempt: state.attempt } });
+    return { run: at(run, timestamp), nodeRun: structuredClone(state), kind: 'completed' };
+  }
   for (const candidate of run.nodeRuns) if (candidate.status === 'pending') candidate.status = 'skipped';
+  for (const candidate of run.nodeRuns) if (candidate.status === 'running') { candidate.status = 'skipped'; candidate.error = 'Stopped after another branch failed.'; }
   for (const edge of run.edgeRuns) if (edge.status === 'pending') edge.status = 'rejected';
   run.status = 'failed';
   const failureEvent = appendRunEvent(run, { type: 'node.failed', timestamp, nodeId: node.id, taskId: state.taskId, message: `${node.name} failed.`, data: { attempt: state.attempt, error: state.error, failureKind } });
@@ -556,7 +610,7 @@ export function retryFailedNode(source: WorkflowRun, timestamp = new Date().toIS
   state.completedAt = undefined;
   state.error = undefined;
   state.failureKind = undefined;
-  if (nextRunnableNode(run)?.id !== state.nodeId) throw new Error('The failed step cannot be retried from the saved execution path.');
+  if (nextRunnableNode(run)?.id !== state.nodeId && !(executionHarness(run).maxConcurrentNodes > 1 && dependenciesResolved(run, state.nodeId))) throw new Error('The failed step cannot be retried from the saved execution path.');
   if (run.mastra) run.mastra = { ...run.mastra, status: 'registered', updatedAt: timestamp };
   appendRunEvent(run, { type: 'node.recovered', timestamp, nodeId: state.nodeId, taskId: state.taskId,
     message: `${nodeDefinition(run, state.nodeId).name} is ready for a manual retry; completed steps and approvals were preserved.`,
@@ -764,8 +818,10 @@ export class SequentialRuntime {
     return transition;
   }
 
-  async complete(userId: string, runId: string, nodeId: string, result: NodeExecutionResult, timestamp = new Date().toISOString()) {
-    const transition = completeNode(await this.requireRun(userId, runId), nodeId, result.output, result.selectedCondition, timestamp, { summary: result.summary, artifacts: result.artifacts, providerThreadId: result.providerThreadId });
+  async complete(userId: string, runId: string, nodeId: string, result: NodeExecutionResult, timestamp = new Date().toISOString(), fence?: NodeAttemptFence) {
+    const current = await this.requireRun(userId, runId);
+    if (fence) assertNodeAttempt(current, fence);
+    const transition = completeNode(current, nodeId, result.output, result.selectedCondition, timestamp, result);
     await this.store.upsert(userId, transition.run);
     return transition;
   }
@@ -806,8 +862,10 @@ export class SequentialRuntime {
     return run;
   }
 
-  async fail(userId: string, runId: string, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool') {
-    const transition = failNode(await this.requireRun(userId, runId), nodeId, error, timestamp, failureKind);
+  async fail(userId: string, runId: string, nodeId: string, error: string, timestamp = new Date().toISOString(), failureKind: RuntimeFailureKind = 'tool', fence?: NodeAttemptFence) {
+    const current = await this.requireRun(userId, runId);
+    if (fence) assertNodeAttempt(current, fence);
+    const transition = failNode(current, nodeId, error, timestamp, failureKind);
     await this.store.upsert(userId, transition.run);
     return transition;
   }
@@ -816,19 +874,28 @@ export class SequentialRuntime {
     const started = await this.startNext(userId, runId);
     if (started.kind !== 'started' || !started.task || !started.nodeRun) return started;
     try {
-      const result = await executor.execute(started.task);
+      const result = nativeNodeResult(started.run, started.nodeRun.nodeId) ?? await executor.execute(started.task);
       const latest = await this.requireRun(userId, runId);
       if (latest.status === 'cancelled') return { run: latest, kind: 'run-cancelled' };
-      return await this.complete(userId, runId, started.nodeRun.nodeId, result);
+      if (result.runtimeJobId && latest.nodeRuns.some((node) => node.nodeId === started.nodeRun!.nodeId && node.runtimeJobId === result.runtimeJobId && node.status === 'completed')) {
+        return { run: latest, nodeRun: latest.nodeRuns.find((node) => node.nodeId === started.nodeRun!.nodeId), kind: latest.status === 'completed' ? 'run-completed' : 'completed' };
+      }
+      return await this.complete(userId, runId, started.nodeRun.nodeId, result, undefined, started.nodeRun);
     } catch (error) {
+      if (error instanceof RunStateConflictError) throw error;
       const latest = await this.requireRun(userId, runId);
       if (latest.status === 'cancelled') return { run: latest, kind: 'run-cancelled' };
+      const jobId = error && typeof error === 'object' && 'jobId' in error ? error.jobId : undefined;
+      if (jobId && latest.nodeRuns.some((node) => node.nodeId === started.nodeRun!.nodeId && node.runtimeJobId === jobId && node.status !== 'running')) {
+        return { run: latest, nodeRun: latest.nodeRuns.find((node) => node.nodeId === started.nodeRun!.nodeId), kind: latest.status === 'failed' ? 'run-failed' : 'retried' };
+      }
+      assertNodeAttempt(latest, started.nodeRun);
       if (isRuntimeUnavailable(error)) {
         const transition = waitForRuntime(latest, started.nodeRun.nodeId, (error as Error).message);
         await this.store.upsert(userId, transition.run);
         return transition;
       }
-      return await this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.', undefined, classifyExecutionError(error));
+      return await this.fail(userId, runId, started.nodeRun.nodeId, error instanceof Error ? error.message : 'Node execution failed.', undefined, classifyExecutionError(error), started.nodeRun);
     }
   }
 

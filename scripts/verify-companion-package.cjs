@@ -3,7 +3,7 @@ const path = require('node:path');
 const { createHash, createPublicKey, verify } = require('node:crypto');
 
 const supplied = process.argv.slice(2);
-const packageVersion = require('../package.json').version;
+const packageVersion = require('../companion/package.json').version;
 const defaultArchive = path.join('release', 'companion-next', `Workflow-Studio-Companion-${packageVersion}-win-x64.zip`);
 const [archiveArgument, signatureArgument, publicKeyArgument] = supplied.length === 0
   ? [defaultArchive, `${defaultArchive}.sig.json`, `${defaultArchive}.public.pem`]

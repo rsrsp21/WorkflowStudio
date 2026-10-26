@@ -45,3 +45,59 @@ it('still times out actual online work instead of waiting indefinitely', async (
   await outcome;
   expect(mocks.cancel).toHaveBeenCalledWith('user_a', 'runtime_job_a');
 });
+
+it('does not cancel a durable attempt when completion notifications are lost at the server deadline', async () => {
+  mocks.online.mockResolvedValue({ id: 'runtime_a', status: 'online', companionVersion: '0.2.0' });
+  mocks.job.mockResolvedValue({ id: 'runtime_job_a', connectionId: 'runtime_a', status: 'leased' });
+  const outcome = expect(dispatchPairedRuntimeJob('user_a', 'focused-task', {}, { timeoutMs: 100, requireDurableResults: true }))
+    .rejects.toMatchObject({ code: 'RUNTIME_UNAVAILABLE' });
+  await vi.advanceTimersByTimeAsync(101); await outcome;
+  expect(mocks.cancel).not.toHaveBeenCalled();
+});
+
+it('consumes a result committed at the timeout boundary instead of reporting a false timeout', async () => {
+  const deadline = Date.now() + 100;
+  const provider = vi.fn().mockResolvedValue({ raw: 'verified final result' });
+  const result = await provider();
+  mocks.job.mockImplementation(async () => ({ id: 'runtime_job_a', connectionId: 'runtime_a',
+    status: Date.now() >= deadline ? 'completed' : 'leased', result }));
+  // The real cancellation UPDATE only targets queued/leased jobs, so it cannot
+  // cancel a completion that won the database race.
+  const pending = dispatchPairedRuntimeJob('user_a', 'focused-task', {}, { timeoutMs: 100 });
+  const outcome = expect(pending).resolves.toMatchObject({ raw: result.raw, runtimeJobId: 'runtime_job_a' });
+  await vi.advanceTimersByTimeAsync(101);
+  await outcome;
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+});
+
+it('consumes completion that wins immediately before the conditional cancellation', async () => {
+  let completed = false;
+  mocks.job.mockImplementation(async () => ({ id: 'runtime_job_a', connectionId: 'runtime_a',
+    status: completed ? 'completed' : 'leased', result: { raw: 'committed during deadline reconciliation' } }));
+  mocks.cancel.mockImplementation(async () => { completed = true; });
+  const outcome = expect(dispatchPairedRuntimeJob('user_a', 'focused-task', {}, { timeoutMs: 100 }))
+    .resolves.toMatchObject({ raw: 'committed during deadline reconciliation' });
+  await vi.advanceTimersByTimeAsync(101);
+  await outcome;
+});
+
+it('waits for delivery without accepting progress as success or regenerating provider work', async () => {
+  mocks.events.mockResolvedValue([{ sequence: 0, payload: { type: 'turn/completed', message: 'Codex turn completed.' } }]);
+  mocks.job.mockResolvedValue({ id: 'runtime_job_a', connectionId: 'runtime_a', status: 'leased' });
+  const outcome = expect(dispatchPairedRuntimeJob('user_a', 'focused-task', {}, { timeoutMs: 100 }))
+    .rejects.toMatchObject({ code: 'RUNTIME_UNAVAILABLE' });
+  await vi.advanceTimersByTimeAsync(101);
+  await outcome;
+  expect(mocks.cancel).not.toHaveBeenCalled();
+});
+
+it('preserves a committed verification failure at the deadline rather than replacing it with timeout', async () => {
+  const deadline = Date.now() + 100;
+  mocks.job.mockImplementation(async () => ({ id: 'runtime_job_a', connectionId: 'runtime_a',
+    status: Date.now() >= deadline ? 'failed' : 'leased', error: 'Declared artifact is missing.' }));
+  const outcome = expect(dispatchPairedRuntimeJob('user_a', 'focused-task', {}, { timeoutMs: 100 }))
+    .rejects.toMatchObject({ code: 'JOB_FAILED', message: 'Declared artifact is missing.' });
+  await vi.advanceTimersByTimeAsync(101);
+  await outcome;
+});

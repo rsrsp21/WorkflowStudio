@@ -2,6 +2,8 @@
 
 > **Core Product Statement:** *Codex executes the work. Workflow Studio governs which approved process runs against which project, under which controls, and with which evidence.*
 
+Runtime update, 2026-10-26: PostgreSQL revisions and transactional receipts are authoritative; Mastra schedules/checkpoints them, and companion 0.2.0 durably saves results before delivery. Explicit fork/join execution supports concurrent read-only branches with exclusive project writers. See [runtime ownership, parallel semantics and rollout](./docs/runtime-reliability-and-parallel.md) and [implementation evidence](./plan/phases/phase9-implementation-report.md).
+
 ---
 
 ## 1. Executive Summary & Product Purpose
@@ -21,7 +23,7 @@
 Workflow Studio makes four foundational AI engineering disciplines explicit, inspectable, and enforceable in the UI and runtime:
 
 1. **Prompt & Context Engineering:** Decomposes a user's high-level goal into focused per-node prompts, explicit input/output keys, pinned skill instructions, and token budgets rather than passing a monolithic prompt to every step.
-2. **Graph Engineering:** Represents workflows as directed graphs with typed nodes (`codex`, `agent`, `tool`, `validation`, `approval`, `loop`, `success`, `failure`), conditional branches, and explicit routing keywords.
+2. **Graph Engineering:** Represents workflows as directed graphs with typed nodes (`codex`, `agent`, `tool`, `validation`, `approval`, `loop`, `fork`, `join`, `success`, `failure`), conditional branches, concurrency budgets, and explicit routing keywords.
 3. **Loop Engineering:** Models revision cycles (`draft -> review -> revise -> validate -> approve`) as bounded loops with explicit entry/exit conditions and maximum iteration ceilings.
 4. **Harness Engineering (Harness v2):** Enforces a 6-layer governance contract around every run covering identity, runtime sandboxing, observability, verification contracts, human-approved adaptation, and security/audit.
 
