@@ -1,5 +1,6 @@
 import type { WorkflowNode, WorkflowPlan } from './models';
 import type { Skill } from './workspace';
+import { attachMatchingSkills, skillAvailableForWorkflow, workspaceSkillAsPlanningSummary } from './skill-matching';
 
 export type GeneratedSkillDraft = Omit<Skill, 'schemaVersion' | 'createdAt' | 'updatedAt'>;
 
@@ -31,15 +32,24 @@ function nodeValidationCriteria(nodes: WorkflowNode[]): string[] {
 }
 
 export function materializeWorkflowSkillDrafts(plan: WorkflowPlan, existingSkills: Skill[]): { plan: WorkflowPlan; drafts: GeneratedSkillDraft[] } {
+  const existingIds = new Set(existingSkills.map((skill) => skill.id));
+  for (const node of plan.nodes) for (const id of node.skillIds) {
+    const skill = existingSkills.find((candidate) => candidate.id === id);
+    if (skill && !skillAvailableForWorkflow(workspaceSkillAsPlanningSummary(skill), plan.id)) throw new Error(`Skill ${skill.name} is restricted to another workflow or project. Publish a reusable version before attaching it here.`);
+  }
+  // Installed capabilities are matched from current companion discovery during
+  // planning; stale registry registrations from another app home are not reused.
+  const reused = attachMatchingSkills(plan, existingSkills.filter((skill) => skill.status === 'published' && skill.source !== 'Installed Codex skill').map(workspaceSkillAsPlanningSummary)).plan;
   const workflowSlug = slug(plan.name);
   const workflowKey = slug(plan.id).slice(-10);
-  const normalizedNodes = plan.nodes.map((node) => {
+  const normalizedNodes = plan.nodes.map((original, index) => {
+    // Preserve explicit existing references, including drafts being reviewed.
+    const node = original.skillIds.some((id) => existingIds.has(id)) ? original : reused.nodes[index];
     if (node.skillIds.length || !SKILL_NODE_TYPES.has(node.type)) return { ...node, skillIds: [...node.skillIds] };
     return { ...node, skillIds: [`${workflowSlug}-${slug(node.name)}-${workflowKey}`] };
   });
   const normalizedPlan = { ...plan, nodes: normalizedNodes, updatedAt: new Date().toISOString() };
   const skillIds = unique(normalizedNodes.flatMap((node) => node.skillIds));
-  const existingIds = new Set(existingSkills.map((skill) => skill.id));
   const drafts = skillIds.filter((skillId) => !existingIds.has(skillId)).map((skillId) => {
     const nodes = nodesForSkill(normalizedNodes, skillId);
     const generatedFromOneNode = nodes.length === 1;

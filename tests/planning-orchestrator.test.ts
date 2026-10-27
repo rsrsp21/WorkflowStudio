@@ -4,6 +4,7 @@ import { createValidatedPlanningPlan, normalizeGeneratedGraph } from '@/src/doma
 import { unboundedWorkflowCycle, validateWorkflowGraph, type WorkflowPlan } from '@/src/domain/models';
 import { DEFAULT_PLANNING_EXECUTION_SETTINGS, type PlanningRequest, type PlanningResult } from '@/src/domain/planning';
 import { STARTER_WORKFLOWS } from '@/src/domain/starter-workflows';
+import { parsePlanningMessage } from '@/src/adapters/codex-cli-adapter';
 
 function request(): PlanningRequest {
   return {
@@ -27,6 +28,32 @@ function invalidPlan() {
 }
 
 describe('planning graph repair orchestration', () => {
+  it('repairs the real parser-to-orchestrator approval keyword failure before review', async () => {
+    const plan = structuredClone(STARTER_WORKFLOWS[0]);
+    plan.nodes = [
+      { ...plan.nodes[0], id: 'inspect', name: 'Prepare recommendation', inputKeys: ['project'], outputKeys: ['brief'], skillIds: [] },
+      { ...plan.nodes[0], id: 'gate', name: 'Release owner go-live approval', type: 'approval', inputKeys: ['brief'], outputKeys: ['decision'], skillIds: [], requiresApproval: true,
+        approvalOptions: [{ id: 'approve', label: 'Approve go-live recommendation', keyword: 'approve', action: 'continue' }, { id: 'stop', label: 'Stop', keyword: 'stop', action: 'stop' }] },
+      { ...plan.nodes[0], id: 'success', name: 'Finish', type: 'success', inputKeys: ['decision'], outputKeys: ['result'], skillIds: [] },
+      { ...plan.nodes[0], id: 'failure', name: 'Stop', type: 'failure', inputKeys: ['decision'], outputKeys: ['reason'], skillIds: [] }
+    ];
+    plan.edges = [{ from: 'inspect', to: 'gate' }, { from: 'gate', to: 'success', condition: 'approved' }, { from: 'gate', to: 'failure', condition: 'stop' }];
+    const corrected = structuredClone(plan); corrected.edges[1].condition = 'approve';
+    const parse = (value: WorkflowPlan) => parsePlanningMessage(JSON.stringify({ plan: value, warnings: [], openQuestions: [], trace: {} }), 'request', 'thread');
+    const createPlanningThread = vi.fn().mockResolvedValueOnce(parse(plan)).mockResolvedValueOnce(parse(corrected));
+    const repaired = await createValidatedPlanningPlan({ createPlanningThread } as unknown as CodexAdapter, request());
+    expect(createPlanningThread).toHaveBeenCalledTimes(2);
+    expect(createPlanningThread.mock.calls[1][0].graphRepairFeedback.join(' ')).toContain('Current routes:');
+    expect(repaired.ok).toBe(true);
+    if (repaired.ok) {
+      expect(repaired.repairAttempts).toBe(1);
+      expect(validateWorkflowGraph(repaired.value.plan, [], undefined, { allowUnavailableSkills: true }).errors).toEqual([]);
+      expect(repaired.value.plan.edges).toContainEqual({ from: 'gate', to: 'success', condition: 'approve' });
+    }
+    const unrepaired = await createValidatedPlanningPlan({ createPlanningThread: vi.fn().mockResolvedValue(parse(plan)) } as unknown as CodexAdapter, request());
+    expect(unrepaired.ok).toBe(false);
+  });
+
   it('identifies the exact bypass cycle and conflicting route conditions in repair feedback', async () => {
     const plan = structuredClone(STARTER_WORKFLOWS[0]);
     const first = plan.nodes[0].id;

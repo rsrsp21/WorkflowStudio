@@ -3,6 +3,7 @@ import { ensureStudioHome } from '@/scripts/studio-home.cjs';
 import path from 'node:path';
 import type { PlanningSkillSummary } from '@/src/domain/planning';
 import { createSkill, type Skill } from '@/src/domain/workspace';
+import { skillAvailableForWorkflow, workspaceSkillAsPlanningSummary } from '@/src/domain/skill-matching';
 import { dispatchPairedRuntimeJob, shouldUsePairedRuntime } from '@/src/adapters/paired-runtime-adapter';
 
 function frontmatterValue(source: string, key: string): string {
@@ -68,16 +69,15 @@ export function installedSkillAsWorkspaceSkill(skill: PlanningSkillSummary): Ski
   });
 }
 
-export function workspaceSkillAsPlanningSummary(skill: Skill): PlanningSkillSummary {
-  return { id: skill.id, name: skill.name, description: [skill.description, ...skill.triggers].filter(Boolean).join(' '), source: 'workspace-registry' };
-}
+export { workspaceSkillAsPlanningSummary } from '@/src/domain/skill-matching';
 
-export async function buildPlanningSkillCatalog(storedSkills: Skill[], installedSkills?: PlanningSkillSummary[]): Promise<PlanningSkillSummary[]> {
+export async function buildPlanningSkillCatalog(storedSkills: Skill[], installedSkills?: PlanningSkillSummary[], context: { workflowId?: string } = {}): Promise<PlanningSkillSummary[]> {
   const catalog = new Map<string, PlanningSkillSummary>();
   for (const skill of installedSkills ?? await discoverInstalledCodexSkills()) catalog.set(skill.id, skill);
   for (const skill of storedSkills.filter((candidate) => candidate.status === 'published')) {
     // Old global-skill registrations must not reappear after switching homes.
     if (skill.source === 'Installed Codex skill') continue;
+    if (!skillAvailableForWorkflow(workspaceSkillAsPlanningSummary(skill), context.workflowId)) continue;
     catalog.set(skill.id, workspaceSkillAsPlanningSummary(skill));
   }
   return Array.from(catalog.values());

@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { parsePlanningMessage } from '@/src/adapters/codex-cli-adapter';
 import { validResponse } from './fixtures';
+import { validateWorkflowPlan } from '@/src/domain/models';
 
 describe('Codex planning response parser', () => {
+  it('passes a well-formed approval route defect to repair while ordinary validation still rejects it', () => {
+    const response = validResponse();
+    response.plan.nodes[1] = { ...response.plan.nodes[1], type: 'approval', name: 'Release owner go-live approval', skillIds: [], requiresApproval: true,
+      approvalOptions: [{ id: 'approve', label: 'Approve go-live recommendation', keyword: 'approve', action: 'continue' }] };
+    expect(validateWorkflowPlan(response.plan).join(' ')).toContain('condition is exactly "approve"');
+    expect(parsePlanningMessage(JSON.stringify(response), 'request-runtime').ok).toBe(true);
+  });
+
   it('preserves planning identifiers for valid structured output', () => {
     const result = parsePlanningMessage(JSON.stringify(validResponse()), 'request-runtime', 'thread-runtime');
     expect(result.ok).toBe(true);

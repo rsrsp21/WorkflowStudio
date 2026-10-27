@@ -57,6 +57,13 @@ function repairableGraphIssues(plan: PlanningResponse['plan']): { errors: string
   const validation = validateWorkflowGraph(plan, [], undefined, { allowUnavailableSkills: true });
   const cycle = unboundedWorkflowCycle(plan);
   const details: string[] = [];
+  for (const node of plan.nodes.filter((candidate) => candidate.type === 'approval')) {
+    const routes = plan.edges.filter((edge) => edge.from === node.id);
+    for (const option of node.approvalOptions ?? []) {
+      if (option.action === 'stop' || routes.some((edge) => edge.condition?.trim().toLowerCase() === option.keyword.trim().toLowerCase())) continue;
+      details.push(`Approval route repair for node ${JSON.stringify(node.id)}: outcome ${JSON.stringify(option.label)} (${option.action}) requires condition ${JSON.stringify(option.keyword)}. Current routes: ${JSON.stringify(routes.map((edge) => ({ to: edge.to, condition: edge.condition ?? '' })))}. Preserve the declared user decision and wire its intended destination using that exact keyword. Do not remove the outcome, invent an approval, or guess a destination from edge order. Revision routes must remain bounded.`);
+    }
+  }
   if (cycle) details.push(`Unbounded cycle path (node ids): ${cycle.join(' -> ')}. This path still exists after all bounded loop return edges are removed. Break this exact path or route its revision return through a bounded loop; adding a loop elsewhere does not bound this cycle. Keep the accepted/continue route forward-only to success and return revised candidates to the human gate before acceptance.`);
   const pairs = new Map<string, typeof plan.edges>();
   for (const edge of plan.edges) {

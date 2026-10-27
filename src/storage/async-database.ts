@@ -42,7 +42,8 @@ function pgSession(client: QueryClient): AsyncDatabaseSession {
 
 class PooledPostgresDatabase implements AsyncDatabase {
   private readonly pool: Pool;
-  private readonly initialized: Promise<void>;
+  private initialized?: Promise<void>;
+  private initializationFailure?: { error: unknown; retryAt: number };
   constructor() {
     this.pool = new Pool({
       ...postgresConfig(),
@@ -51,18 +52,43 @@ class PooledPostgresDatabase implements AsyncDatabase {
       idleTimeoutMillis: Number(process.env.PGPOOL_IDLE_TIMEOUT_MS || 30000),
       allowExitOnIdle: false
     });
-    this.initialized = this.initialize();
+    // Idle socket failures are emitted by the pool, outside an awaited query.
+    this.pool.on('error', () => {
+      console.warn('PostgreSQL idle connection was lost. Subsequent requests will reconnect.');
+    });
   }
   private async initialize() {
     const schema = await readFile(path.join(process.cwd(), 'scripts', 'postgres-schema.sql'), 'utf8');
-    await this.pool.query(schema);
+    const client = await this.pool.connect();
+    let failed = false;
+    try {
+      await client.query(schema);
+    } catch (error) {
+      failed = true;
+      // The schema opens a transaction and takes an advisory lock. Never return
+      // a failed initialization session to the pool with that transaction open.
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally { client.release(failed); }
   }
-  private async ready() { await this.initialized; return pgSession(this.pool); }
+  private ensureInitialized(): Promise<void> {
+    if (this.initialized) return this.initialized;
+    if (this.initializationFailure && Date.now() < this.initializationFailure.retryAt) return Promise.reject(this.initializationFailure.error);
+    // Lazy, shared initialization avoids an unobserved startup rejection. A
+    // bounded cooldown permits recovery without replaying application queries.
+    this.initialized = this.initialize().then(() => { this.initializationFailure = undefined; }, (error) => {
+      this.initialized = undefined;
+      this.initializationFailure = { error, retryAt: Date.now() + 5000 };
+      throw error;
+    });
+    return this.initialized;
+  }
+  private async ready() { await this.ensureInitialized(); return pgSession(this.pool); }
   async all<T extends Record<string, unknown>>(sql: string, values: DatabaseValue[] = []) { return (await this.ready()).all<T>(sql, values); }
   async get<T extends Record<string, unknown>>(sql: string, values: DatabaseValue[] = []) { return (await this.ready()).get<T>(sql, values); }
   async run(sql: string, values: DatabaseValue[] = []) { return (await this.ready()).run(sql, values); }
   async transaction<T>(operation: (session: AsyncDatabaseSession) => Promise<T>) {
-    await this.initialized;
+    await this.ensureInitialized();
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');

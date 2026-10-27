@@ -16,6 +16,8 @@ Open `http://localhost:3000`. Direct local App Server mode is the development de
 
 Companion 0.2.0 adds durable result replay and server-owned continuation. Workflows can use explicit fork/join nodes and a concurrency budget for parallel read-only work; project writers remain exclusive. See [configuration, recovery and upgrade instructions](./docs/runtime-reliability-and-parallel.md).
 
+Workflow creation prefers suitable published skills before proposing new drafts. To share a generated capability with your other workflows, use **Reuse across workflows** in its skill editor and publish it. See [skill reuse and versioning](./docs/skill-reuse.md).
+
 ## Verification
 
 ```powershell

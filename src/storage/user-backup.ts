@@ -59,7 +59,7 @@ function isBackup(value: unknown): value is UserBackup {
 export async function restoreUserBackup(userId: string, value: unknown) {
   if (!isBackup(value)) throw new Error('Backup file is missing the supported Workflow Studio schema.');
   const errors = [
-    ...value.workflows.flatMap(validateWorkflowPlan),
+    ...value.workflows.flatMap((workflow) => validateWorkflowPlan(workflow)),
     ...value.projects.flatMap(validateProject),
     ...value.skills.flatMap((skill) => validateSkill(skill, value.projects)),
     ...value.definitions.flatMap((workflow) => validateWorkflow(workflow, value.skills)),

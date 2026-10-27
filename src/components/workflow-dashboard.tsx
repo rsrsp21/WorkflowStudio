@@ -24,7 +24,7 @@ const NODE_WIDTH = 210;
 const NODE_HEIGHT = 116;
 
 type IconName = 'activity' | 'close' | 'graph' | 'moon' | 'plus' | 'search' | 'settings' | 'skill' | 'sun' | 'trash' | 'use';
-export type DashboardReviewDraft = { plan: WorkflowPlan; warnings: string[]; openQuestions: string[]; questionResponses: WorkflowQuestionResponse[]; resolvedResponses?: WorkflowQuestionResponse[]; planningThreadId: string };
+export type DashboardReviewDraft = { plan: WorkflowPlan; warnings: string[]; openQuestions: string[]; questionResponses: WorkflowQuestionResponse[]; resolvedResponses?: WorkflowQuestionResponse[]; reusedSkillIds?: string[]; planningThreadId: string };
 type ReviewDraft = DashboardReviewDraft;
 type SkillForm = { id?: string; name: string; description: string; instructions: string; triggers: string; inputs: string; outputs: string; validationCriteria: string };
 type WorkflowCreationForm = { name: string; objective: string; stages: string; decisions: string; approvals: string; constraints: string; outputs: string; settings: PlanningExecutionSettings };
@@ -111,7 +111,7 @@ export function ReviewModal({ draft, skills = [], busy = false, onClose, onRepla
       <section className="wide"><h3>Structured request</h3><p className="code-copy">{draft.plan.planningPrompt}</p></section>
       <section><h3>Constraints</h3>{draft.plan.constraints.length ? <ul>{draft.plan.constraints.map((item) => <li key={item}>{item}</li>)}</ul> : <p>None specified.</p>}</section>
       <section><h3>Completion checks</h3><ul>{draft.plan.completionCriteria.map((item) => <li key={item}>{item}</li>)}</ul></section>
-      <section className="wide proposed-plan-section"><div className="proposed-plan-heading"><div><h3>Proposed workflow</h3><p>Each card shows what the step receives, what it produces, and which reusable skill powers it.</p></div><span>{draft.plan.nodes.length} steps</span></div><div className="review-node-list">{draft.plan.nodes.map((node, index) => <WorkflowNodeSummary key={node.id} node={node} index={index} skills={skills} />)}</div></section>
+      <section className="wide proposed-plan-section"><div className="proposed-plan-heading"><div><h3>Proposed workflow</h3><p>Each card shows what the step receives, what it produces, and which reusable skill powers it.</p></div><span>{draft.plan.nodes.length} steps</span></div><div className="review-node-list">{draft.plan.nodes.map((node, index) => <WorkflowNodeSummary key={node.id} node={node} index={index} skills={skills} reusableSkillIds={draft.reusedSkillIds} />)}</div></section>
       <section className="wide question-response-section"><div className="question-response-heading"><div><h3>Questions from Codex</h3><p>{hasQuestions ? 'Completed answers can update the plan. Unanswered items remain visible if you continue.' : 'No unresolved questions remain.'}</p></div><span>{answered}/{draft.questionResponses.length}</span></div>{hasQuestions ? <div className="question-response-list">{draft.questionResponses.map((response, index) => <div key={`${response.question}-${index}`}><label htmlFor={`workflow-question-${index}`}>{response.question}</label><textarea id={`workflow-question-${index}`} rows={3} value={response.answer} onChange={(event) => onAnswerChange(index, event.target.value)} placeholder="Type your answer, or leave it unresolved" /></div>)}</div> : <p>Review the updated graph and attached skills, then add it to the library.</p>}</section>
       <section className="wide"><h3>Warnings</h3>{draft.warnings.length ? <ul>{draft.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : <p>No warnings.</p>}</section>
     </div>
@@ -304,7 +304,7 @@ export default function WorkflowDashboard({ user, creationPage = false }: { user
       if (!response.ok || !response.body) throw new Error('Planning stream is unavailable.');
       setLifecycle('receiving');
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
-      let result: { plan: WorkflowPlan; warnings?: string[]; openQuestions?: string[]; skillMatches?: Array<{ nodeId: string; skillId: string }>; trace: { planningThreadId: string } } | undefined;
+      let result: { plan: WorkflowPlan; warnings?: string[]; openQuestions?: string[]; skillMatches?: Array<{ nodeId: string; skillId: string }>; reusedSkillIds?: string[]; trace: { planningThreadId: string } } | undefined;
       while (true) {
         const chunk = await reader.read(); if (chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true }); const events = buffer.split('\n\n'); buffer = events.pop() ?? '';
@@ -324,9 +324,9 @@ export default function WorkflowDashboard({ user, creationPage = false }: { user
       const openQuestions = result.openQuestions ?? result.plan.openQuestions ?? [];
       const resolvedResponses = (request.questionResponses ?? []).map((response) => ({ question: response.question.trim(), answer: response.answer.trim() }));
       const plan = { ...result.plan, openQuestions, questionResponses: resolvedResponses };
-      setReviewDraft({ plan, warnings: result.warnings ?? [], openQuestions, questionResponses: openQuestions.map((question) => ({ question, answer: '' })), resolvedResponses, planningThreadId: result.trace.planningThreadId });
+      setReviewDraft({ plan, reusedSkillIds: result.reusedSkillIds ?? [], warnings: result.warnings ?? [], openQuestions, questionResponses: openQuestions.map((question) => ({ question, answer: '' })), resolvedResponses, planningThreadId: result.trace.planningThreadId });
       const skillMatchCount = result.skillMatches?.length ?? 0;
-      if (skillMatchCount) setLogs((current) => [...current, activityLine(`Attached ${skillMatchCount} installed skill match${skillMatchCount === 1 ? '' : 'es'}`)]);
+      if (skillMatchCount) setLogs((current) => [...current, activityLine(`Attached ${skillMatchCount} reusable skill match${skillMatchCount === 1 ? '' : 'es'}`)]);
       setLogs((current) => [...current, activityLine('Workflow plan completed and is ready for review')]);
       setLifecycle('success');
       setMessage(openQuestions.length ? `Updated plan returned with ${openQuestions.length} open question${openQuestions.length === 1 ? '' : 's'}.` : 'Workflow plan resolved. Review it before adding it to the library.');
@@ -371,6 +371,7 @@ export default function WorkflowDashboard({ user, creationPage = false }: { user
     const response = await fetch('/api/workflows', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...plan, acknowledgeOpenQuestions }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.errors?.[0] || 'Workflow could not be saved.');
+    if (result.reusedSkillIds?.length) setLogs((current) => [...current, `Reused ${result.reusedSkillIds.length} existing skill reference${result.reusedSkillIds.length === 1 ? '' : 's'}`]);
     if (result.createdSkills?.length) setLogs((current) => [...current, `Created ${result.createdSkills.length} workflow skill${result.createdSkills.length === 1 ? '' : 's'} as drafts`]);
     if (result.attachedSkills?.length) setLogs((current) => [...current, `Registered ${result.attachedSkills.length} installed Codex skill${result.attachedSkills.length === 1 ? '' : 's'}`]);
     return result.workflow;

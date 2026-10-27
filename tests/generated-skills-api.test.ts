@@ -26,6 +26,27 @@ async function authenticatedHeaders() {
 }
 
 describe('generated skill API lifecycle', () => {
+  it('reuses a published capability when saving a new workflow and creates only the missing skill', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-skill-reuse-'));
+    temporaryDirectories.push(directory); vi.stubEnv('WORKFLOW_STUDIO_DATA_DIR', directory); vi.resetModules();
+    const headers = await authenticatedHeaders();
+    const skillRoute = await import('@/src/app/api/skills/route');
+    const created = await skillRoute.POST(new Request('http://localhost/api/skills', { method: 'POST', headers,
+      body: JSON.stringify({ name: 'Expense policy review', description: 'Review expense claims against policy.', instructions: 'Review expense evidence against the provided policy.' }) }));
+    const skill = (await created.json()).skill as Skill;
+    expect((await skillRoute.PATCH(new Request('http://localhost/api/skills', { method: 'PATCH', headers, body: JSON.stringify({ id: skill.id, action: 'publish' }) }))).status).toBe(200);
+    const plan = validPlan();
+    plan.nodes[0] = { ...plan.nodes[0], name: 'Expense policy review', prompt: 'Review expense claims against policy.', skillIds: [] };
+    const workflowRoute = await import('@/src/app/api/workflows/route');
+    const response = await workflowRoute.POST(new Request('http://localhost/api/workflows', { method: 'POST', headers, body: JSON.stringify(plan) }));
+    expect(response.status).toBe(201);
+    const result = await response.json();
+    expect(result.workflow.nodes[0].skillIds).toEqual([skill.id]);
+    expect(result.reusedSkillIds).toContain(skill.id);
+    expect(result.createdSkills).toHaveLength(1);
+    expect(result.createdSkills[0].id).toBe('document-review');
+  });
+
   it('creates workflow draft skills and removes deleted references from persisted plans', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'workflow-studio-skills-'));
     temporaryDirectories.push(directory);

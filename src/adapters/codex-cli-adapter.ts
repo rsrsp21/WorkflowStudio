@@ -39,7 +39,7 @@ export function buildPlanningPrompt(request: PlanningRequest): string {
     'Return only valid JSON matching this envelope: {"plan": WorkflowPlan, "warnings": string[], "openQuestions": string[], "trace": {"planningRequestId": string, "planningThreadId": string, "planId": string}}.',
     'Preserve the planning prompt and workspace path exactly. Set the plan status to draft.',
     'Use only exact availableSkills ids when attaching an installed or published skill to plan.nodes[].skillIds. Attach every skill whose declared capability is required by that node. For example, image or UI-screen generation must include an available image-generation skill; do not replace an available capability with a made-up skill id.',
-    'If no available skill covers a node-specific capability, you may propose a concise new skill id for later review.',
+    'Reuse first: compare node capabilities against availableSkills names, descriptions, inputs and outputs. Prefer an existing suitable skill over inventing a synonym or node-specific duplicate. Reuse the latest published version in a family unless the previous plan explicitly pins an older version. Reusing a skill does not require the node input/output key names to be identical; the node still owns its exact contracts. Preserve distinct uncovered capabilities. If no available skill covers a node-specific capability, propose a concise new skill id for later review. Never select a skill restricted to another workflow/project or claim keyword similarity proves complete coverage.',
     'Before returning the graph, verify its data flow. Every node input must be produced by an earlier reachable node, carried by an explicit bounded loop-back path, or be a true project-assignment input that no node produces. Never require an output from a future or optional branch. Do not list optional context as a required input; either provide a default on every incoming path or describe it as optional in the node instructions. Entry-node inputs may be normalized and emitted by that same entry node.',
     'Give every output key one clear producer. For revision cycles, prefer distinct initial and revised output keys followed by one merge or selection step that emits the canonical latest value. Never make a first-pass node require data that exists only after a loop. A bounded loop may intentionally update an existing state key only when the producer steps are sequential within that revision cycle.',
     'Ensure every node is reachable, every non-terminal path continues, terminal nodes have no outgoing connections, cycles return only from bounded loop nodes, and both success and failure outcomes are reachable.',
@@ -69,7 +69,9 @@ export function parsePlanningMessage(raw: string, planningRequestId: string, pla
 
   const value = parsed.plan ? parsed : { plan: parsed, warnings: [], openQuestions: [], trace: {} };
   const plan = value.plan;
-  const planErrors = validateWorkflowPlan(plan);
+  // Parse the typed envelope here. Cross-node route defects must reach the
+  // orchestrator's bounded repair loop, then pass strict graph validation.
+  const planErrors = validateWorkflowPlan(plan, { approvalRoutes: false });
   const responseErrors = [
     !Array.isArray(value.warnings) ? 'Planning response must contain a warnings array.' : '',
     !Array.isArray(value.openQuestions) ? 'Planning response must contain an openQuestions array.' : '',
