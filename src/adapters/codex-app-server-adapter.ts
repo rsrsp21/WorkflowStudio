@@ -3,7 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
 import { LocalCodexAdapter, type CodexAdapter, type CodexEvent, type CodexFocusedTaskRequest } from './codex-adapter';
 import { buildPlanningPrompt, CodexCliAdapter, parsePlanningMessage } from './codex-cli-adapter';
-import { buildFocusedTaskPrompt, parseFocusedTaskMessage, prepareFocusedTaskArtifacts } from './focused-task';
+import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
 import { resolveCodexInvocation } from './codex-runtime';
 import focusedTaskResponseSchema from './focused-task-response.schema.json';
 import planningResponseSchema from './planning-response.schema.json';
@@ -78,7 +78,7 @@ class CodexAppServerClient {
     const { executable, args } = resolveCodexInvocation(['app-server', '--listen', 'stdio://']);
     const runtimeEnvironment = studioRuntimeEnvironment();
     this.child = spawnProcess(executable, args, {
-      cwd: assertStudioProject(workspacePath),
+      cwd:  assertStudioProject(workspacePath),
       shell: false,
       windowsHide: true,
       env: runtimeEnvironment
@@ -98,7 +98,6 @@ class CodexAppServerClient {
     await this.request('initialize', {
       clientInfo: { name: 'workflow_studio', title: 'Workflow Studio', version: '0.1.0' },
       capabilities: {
-        experimentalApi: true,
         optOutNotificationMethods: [
           'remoteControl/status/changed',
           'mcpServer/startupStatus/updated'
@@ -265,7 +264,6 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
   async runFocusedTask(request: CodexFocusedTaskRequest) {
     const boundary = assertRuntimeWorkspaceBoundary(request.workspacePath, request.harness);
-    const deliverables = await prepareFocusedTaskArtifacts(request);
     const timeoutMs = Number(process.env.CODEX_EXECUTION_TIMEOUT_MS ?? process.env.CODEX_TIMEOUT_MS ?? 120000);
     let providerThreadId: string | undefined;
     let finalMessage = '';
@@ -331,7 +329,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       await completion;
       const raw = finalMessage.trim() || streamedMessage.trim();
       if (!raw) throw new Error('Codex App Server completed without a focused-task result.');
-      return parseFocusedTaskMessage(await deliverables.finish(raw), request, providerThreadId);
+      return parseFocusedTaskMessage(raw, request, providerThreadId);
     } finally {
       clearTimeout(timer);
       client.stop();
@@ -350,10 +348,7 @@ class CodexFallbackAdapter implements CodexAdapter {
   }
 
   async runFocusedTask(request: CodexFocusedTaskRequest) {
-    try { return await this.primary.runFocusedTask(request); } catch (error) {
-      if ((error as { code?: string })?.code === 'PROJECT_DELIVERABLE_INVALID') throw error;
-      return this.fallback.runFocusedTask(request);
-    }
+    try { return await this.primary.runFocusedTask(request); } catch { return this.fallback.runFocusedTask(request); }
   }
 }
 

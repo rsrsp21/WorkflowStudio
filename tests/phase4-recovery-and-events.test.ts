@@ -41,6 +41,38 @@ async function durableRun() {
 }
 
 describe('Phase 4 durable events, artifacts, and recovery', () => {
+  it('transfers a live waiting lease for explicit recovery and fences its previous coordinator', async () => {
+    const { user, run, repository } = await durableRun();
+    await new SequentialRuntime(repository).startNext(user.id, run.id);
+    const { acquireRunExecutionLock, acquireRunRecoveryLock, renewRunExecutionLock, releaseRunExecutionLock } = await import('@/src/storage/run-execution-lock');
+    const { RunRepository } = await import('@/src/storage/run-repository');
+    const oldToken = await acquireRunExecutionLock(user.id, run.id);
+    expect(await acquireRunExecutionLock(user.id, run.id)).toBeNull();
+    const oldWriter = new RunRepository({ userId: user.id, runId: run.id, token: oldToken! });
+    const oldSnapshot = await oldWriter.read(user.id, run.id);
+    const active = oldSnapshot!.nodeRuns.find((node) => node.status === 'running')!;
+    await expect(acquireRunRecoveryLock(user.id, run.id, { nodeId: active.nodeId, attempt: active.attempt + 1, iteration: active.iteration })).rejects.toThrow('step changed');
+    await oldWriter.assertExecutionOwnership();
+    const recoveryToken = await acquireRunRecoveryLock(user.id, run.id);
+    expect(recoveryToken).not.toBe(oldToken);
+    expect(await renewRunExecutionLock(user.id, run.id, oldToken!)).toBe(false);
+    expect(await releaseRunExecutionLock(user.id, run.id, oldToken!)).toBe(false);
+    await expect(oldWriter.assertExecutionOwnership()).rejects.toMatchObject({ code: 'RUN_STATE_CONFLICT' });
+    await expect(oldWriter.upsert(user.id, oldSnapshot!)).rejects.toMatchObject({ code: 'RUN_STATE_CONFLICT' });
+    const owner = new RunRepository({ userId: user.id, runId: run.id, token: recoveryToken });
+    const result = await new SequentialRuntime(owner).recover(user.id, run.id);
+    expect(result.nodeRun).toMatchObject({ status: 'pending', attempt: 1 });
+    await owner.assertExecutionOwnership();
+  });
+
+  it('rolls back an explicit takeover when the run is no longer interrupted', async () => {
+    const { user, run } = await durableRun();
+    const { acquireRunExecutionLock, acquireRunRecoveryLock, assertRunExecutionLease } = await import('@/src/storage/run-execution-lock');
+    const token = await acquireRunExecutionLock(user.id, run.id);
+    await expect(acquireRunRecoveryLock(user.id, run.id)).rejects.toThrow('exactly one');
+    await expect(assertRunExecutionLease({ userId: user.id, runId: run.id, token: token! })).resolves.toBeUndefined();
+  });
+
   it('fences expired execution owners at the transaction boundary and before dispatch', async () => {
     const { user, run, repository } = await durableRun();
     const { acquireRunExecutionLock, renewRunExecutionLock } = await import('@/src/storage/run-execution-lock');

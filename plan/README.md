@@ -2,6 +2,8 @@
 
 This folder contains the staged product implementation plan for Workflow Studio.
 
+Spec-driven product delivery is tracked in [Phase 10](./phase-10-spec-driven-product-delivery.md). Its guided creation entry is implemented; the persistent product workspace and cross-run phase tracking are planned.
+
 The visual direction is documented in [design.md](./design.md), with reusable tokens and component rules in [design-system/README.md](../design-system/README.md).
 
 Detailed execution tasks are organized in the [phases](./phases) folder.

@@ -69,7 +69,29 @@ async function readRequest(server, pathname, token) {
   return result;
 }
 
-async function waitForRuntimeEvent(server, token, accept, options = {}) {
+export async function waitForRuntimeEvent(server, token, accept, options = {}) {
+  const signal = options.signal ? AbortSignal.any([shutdown.signal, options.signal]) : shutdown.signal;
+  // Notifications wake workers; transport failures must not fail provider work.
+  // Reopening the stream checks durable cancellation and approval state too.
+  while (!stopping) {
+    signal.throwIfAborted();
+    try {
+      return await readRuntimeEventStream(server, token, accept, { ...options, signal });
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (error.status >= 400 && error.status < 500 && error.status !== 429) throw error;
+      await new Promise((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(signal.reason); };
+        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, options.retryDelayMs ?? 1000);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+      });
+    }
+  }
+  throw new Error('Runtime stopped.');
+}
+
+async function readRuntimeEventStream(server, token, accept, options = {}) {
   const url = new URL('/api/runtime/agent/jobs/events', server);
   if (options.jobId) url.searchParams.set('jobId', options.jobId);
   if (options.approvalId) url.searchParams.set('approvalId', options.approvalId);
@@ -625,7 +647,7 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
         ,...capabilities
       });
       onStatus({ status: account?.type === 'chatgpt' ? 'online' : 'sign-in-required', accountLabel: account?.email || account?.planType || '', server: configuration.server });
-      await spool.assertCapacity();
+      await spool.assertCapacity(concurrency);
       const { job } = await request(configuration.server, '/api/runtime/agent/jobs/next', configuration.token, {});
       if (!job) {
         // Periodically reconcile the durable queue even when a notification is lost.
@@ -697,8 +719,10 @@ export async function runRuntime(argv = process.argv.slice(2), onStatus = () => 
           await blockSavedResult(job, pendingResult?.body);
           continue;
         }
-        const current = await readRequest(configuration.server, `/api/runtime/agent/jobs/${encodeURIComponent(job.id)}`, configuration.token).catch(() => null);
-        if (current?.job?.status !== 'cancelled' && current?.job?.leaseId === job.leaseId) await completeJob(job, { error: error instanceof Error ? error.message : 'Local runtime task failed.' });
+        // Save failures before any network call. A failed status lookup used to
+        // discard the only outcome, leaving the lease active indefinitely.
+        // The server validates cancellation and the lease on completion.
+        await completeJob(job, { error: error instanceof Error ? error.message : 'Local runtime task failed.' });
       }
       } finally { activeJobs.delete(job.id); }
     } catch (error) {

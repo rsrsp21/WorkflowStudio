@@ -11,6 +11,14 @@ beforeEach(async () => { directory = await mkdtemp(path.join(tmpdir(), 'workflow
 afterEach(async () => { if (!path.basename(directory).startsWith('workflow-spool-')) throw new Error('Invalid test cleanup target.'); await rm(directory, { recursive: true, force: true }); });
 
 describe('durable companion result spool', () => {
+  it('reserves capacity for actual workers without treating one pending result as a full default spool', async () => {
+    const spool = await createResultSpool(directory, 'capacity');
+    await spool.put({ id: 'pending', leaseId: 'lease' }, { result: 'pending receipt' });
+    await expect(spool.assertCapacity(4)).resolves.toBeUndefined();
+    await expect(spool.assertCapacity(10)).rejects.toThrow('capacity');
+    expect(await spool.read('pending')).not.toBeNull();
+  });
+
   it('preserves the existing 25 MiB artifact preview contract after base64 expansion', async () => {
     const spool = await createResultSpool(directory, 'preview-owner');
     const result = { artifact: { contentBase64: Buffer.alloc(25 * 1024 * 1024).toString('base64') } };

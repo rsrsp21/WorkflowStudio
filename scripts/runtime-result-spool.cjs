@@ -38,11 +38,12 @@ async function createResultSpool(base, identity, limits = {}) {
   }
   return {
     read,
-    async assertCapacity() {
+    async assertCapacity(reservedRecords = 1) {
       const names = (await fs.readdir(root)).filter((name) => /^[a-f0-9]{64}\.json$/.test(name));
       let bytes = 0;
       for (const name of names) bytes += (await fs.lstat(path.join(root, name))).size;
-      if (bytes + Math.min(10 * maxRecordBytes, maxBytes) > maxBytes || names.length + Math.min(10, Math.max(1, Math.floor(maxRecords / 2))) > maxRecords) {
+      const reserve = Math.max(1, Math.min(10, Math.floor(reservedRecords)));
+      if (bytes + reserve * maxRecordBytes > maxBytes || names.length + reserve > maxRecords) {
         throw new Error('Result spool capacity must be reconciled before starting more provider work.');
       }
     },
