@@ -234,10 +234,10 @@ describe('paired user-owned Codex runtimes', () => {
 
   it('explains that pairing uses local Codex authentication instead of an API key', () => {
     const html = renderToStaticMarkup(<RuntimeConnectionPanel />);
-    expect(html).toContain('Generate pairing code');
-    expect(html).toContain('Workflow Studio Companion');
+    expect(html).toContain('Set up the companion');
+    expect(html).toContain('enter the pairing code from this page');
     expect(html).not.toContain('npm run');
-    expect(html).toContain('No OpenAI API key is collected');
-    expect(html).toContain('Codex authentication stays in the private local runtime');
+    expect(html).not.toContain('API key');
+    expect(html).toContain('Codex stays signed in on your computer');
   });
 });

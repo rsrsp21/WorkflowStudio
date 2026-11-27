@@ -22,7 +22,7 @@ function render(autoStartKey = 0) {
 function findButton(tree: ReactNode): (() => void) | undefined {
   if (Array.isArray(tree)) return tree.map(findButton).find(Boolean);
   if (!React.isValidElement<{ children?: ReactNode; onClick?: () => void }>(tree)) return undefined;
-  if (tree.type === 'button' && tree.props.children === 'Run workflow') return tree.props.onClick;
+  if (tree.type === 'button' && tree.props.children === 'Continue run') return tree.props.onClick;
   return findButton(tree.props.children);
 }
 beforeEach(() => { hooks.refs = []; hooks.states = []; hooks.effects = []; hooks.refresh.mockReset(); });

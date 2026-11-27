@@ -22,10 +22,14 @@ describe('routed graph and skill workspaces', () => {
   });
 
   it('navigates from the dashboard instead of rendering embedded graph or skill editors', async () => {
-    const dashboard = await source('src/components/workflow-dashboard.tsx');
+    const [dashboard, shell] = await Promise.all([
+      source('src/components/workflow-dashboard.tsx'),
+      source('src/components/studio-page-shell.tsx')
+    ]);
 
-    expect(dashboard).toContain('href={`/workflows/${encodeURIComponent(workflow.id)}/graph`}');
-    expect(dashboard).toContain('href="/skills"');
+    expect(dashboard).toContain('const graphHref = `/workflows/${encodeURIComponent(workflow.id)}/graph`');
+    expect(dashboard).toContain('href={graphHref}');
+    expect(shell).toContain("href: '/skills'");
     expect(dashboard).not.toContain('href="/skills/new"');
     expect(dashboard).not.toContain('activeWorkflow ? <GraphEditor');
     expect(dashboard).not.toContain('{skillForm && <SkillModal');
@@ -44,7 +48,7 @@ describe('routed graph and skill workspaces', () => {
     expect(graph).not.toContain('id="graph-sandbox"');
     expect(legacyCreator).not.toContain('id="sandbox-mode"');
     expect(assignment).toContain('id="assignment-sandbox"');
-    expect(assignment).toContain('I confirm this assignment may write inside the selected project root.');
+    expect(assignment).toContain('I confirm this run setup may write inside the selected project root.');
   });
 
   it('offers workflow-scoped review and bulk skill enabling without visiting the skill directory', async () => {
@@ -66,8 +70,8 @@ describe('routed graph and skill workspaces', () => {
     ]);
 
     expect(shell).toContain('className="dash-brand" href="/studio"');
-    expect(dashboard).toContain('className="dash-brand" href="/studio"');
-    expect(graph).toContain("onBack={() => router.push('/studio')}");
+    expect(dashboard).toContain('<StudioPageShell');
+    expect(graph).toContain("onBack={() => router.push('/workflows')}");
     expect(skills).toContain('<BackButton href="/studio">Studio</BackButton>');
     expect(landing.match(/className=\{styles\.brand\} href=\{user \? '\/studio' : '\/'\}/g)).toHaveLength(2);
   });

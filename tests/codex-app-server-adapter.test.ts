@@ -69,7 +69,8 @@ describe('Codex App Server planning adapter', () => {
     expect(spawnMock.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['app-server', '--listen', 'stdio://']));
 
     const initialize = requests.find((message) => message.method === 'initialize');
-    expect(initialize).toMatchObject({ params: { capabilities: { experimentalApi: true, optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] } } });
+    expect(initialize).toMatchObject({ params: { capabilities: { optOutNotificationMethods: ['remoteControl/status/changed', 'mcpServer/startupStatus/updated'] } } });
+    expect((initialize?.params as { capabilities?: Record<string, unknown> }).capabilities?.experimentalApi).toBeUndefined();
     expect((initialize?.params as Record<string, unknown>).experimentalApi).toBeUndefined();
     expect(requests.some((message) => message.method === 'initialized' && message.id === undefined)).toBe(true);
     expect(requests.some((message) => message.method === 'permissionProfile/list')).toBe(false);
