@@ -33,7 +33,7 @@ export async function POST(request: Request) {
 
   let availableSkills;
   try {
-    availableSkills = await buildPlanningSkillCatalog(await stores.skills.readAll(), await discoverUserCodexSkills(user.id));
+    availableSkills = await buildPlanningSkillCatalog(await stores.skills.readAll(), await discoverUserCodexSkills(user.id), { workflowId: (body as PlanningRequest).previousPlan?.id });
   } catch (error) {
     const providerError: PlanningError = { code: 'PROVIDER_FAILURE', message: error instanceof Error ? error.message : 'The paired Codex runtime could not provide its skill catalog.' };
     return NextResponse.json({ error: providerError }, { status: 503 });
@@ -41,5 +41,7 @@ export async function POST(request: Request) {
   const requestWithSkills: PlanningRequest = { ...(body as PlanningRequest), graphRepairFeedback: undefined, availableSkills };
   const result = await createValidatedPlanningPlan(createCodexPlanningAdapter({ userId: user.id }), requestWithSkills);
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.error.code === 'INVALID_PLAN' ? 422 : 503 });
-  return NextResponse.json({ ...result.value, skillMatches: result.skillMatches, repairAttempts: result.repairAttempts }, { status: 200, headers: rateLimitHeaders(limit) });
+  const eligibleIds = new Set(availableSkills.map((skill) => skill.id));
+  const reusedSkillIds = [...new Set(result.value.plan.nodes.flatMap((node) => node.skillIds))].filter((id) => eligibleIds.has(id));
+  return NextResponse.json({ ...result.value, reusedSkillIds, skillMatches: result.skillMatches, repairAttempts: result.repairAttempts }, { status: 200, headers: rateLimitHeaders(limit) });
 }

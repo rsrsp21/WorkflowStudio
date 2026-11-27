@@ -17,6 +17,12 @@ const node: WorkflowNode = {
 };
 
 describe('workflow node summary', () => {
+  it('identifies a reused installed capability before registry materialization', () => {
+    const html = renderToStaticMarkup(<WorkflowNodeSummary node={node} index={0} reusableSkillIds={node.skillIds} />);
+    expect(html).toContain('Ready · Reused');
+    expect(html).not.toContain('New draft proposed');
+  });
+
   it('turns internal workflow data into a visual, human-readable step', () => {
     const skill = { id: 'skill_internal_99', name: 'Evidence validation', status: 'published' } as Skill;
     const html = renderToStaticMarkup(<WorkflowNodeSummary node={node} index={1} skills={[skill]} variant="step" />);

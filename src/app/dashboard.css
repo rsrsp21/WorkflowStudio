@@ -972,6 +972,12 @@
 .organization-member-actions select { min-width:130px; }
 @media (max-width:720px) { .organization-inline-form,.organization-member-form { grid-template-columns:1fr; } }
 .profile-review-empty { color:var(--muted); margin:0; }
+.product-delivery-stages { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; list-style:none; margin:0 0 18px; padding:0; counter-reset:product-stage; }
+.product-delivery-stages li { counter-increment:product-stage; padding:14px; border:1px solid var(--border); border-radius:12px; background:var(--surface-subtle); }
+.product-delivery-stages strong { display:block; margin-bottom:5px; }
+.product-delivery-stages strong::before { content:counter(product-stage) '. '; color:var(--primary); }
+.product-delivery-stages span { color:var(--muted); font-size:12px; line-height:1.5; }
+@media (max-width:720px) { .product-delivery-stages { grid-template-columns:1fr; } }
 .profile-review-list { display:grid; gap:10px; }
 .profile-review-list article { align-items:center; border:1px solid var(--border); border-radius:12px; display:flex; gap:12px; justify-content:space-between; padding:12px; }
 .profile-review-list article > div:first-child { display:grid; gap:3px; min-width:0; }

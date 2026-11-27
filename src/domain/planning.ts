@@ -7,6 +7,11 @@ export interface PlanningSkillSummary {
   description: string;
   source: 'installed-codex' | 'workspace-registry';
   skillPath?: string;
+  scope?: import('./workspace').SkillScope;
+  version?: number;
+  familyId?: string;
+  inputs?: string[];
+  outputs?: string[];
 }
 
 /** Settings that affect a future run, without authorizing that run to start. */

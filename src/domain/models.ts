@@ -152,7 +152,7 @@ export function draftWorkflowPlan(plan: WorkflowPlan): WorkflowPlan {
   return { ...plan, status: 'draft', definitionApproval: undefined, updatedAt: new Date().toISOString() };
 }
 
-export function validateWorkflowPlan(plan: unknown): string[] {
+export function validateWorkflowPlan(plan: unknown, validation: { approvalRoutes?: boolean } = {}): string[] {
   const value = plan as Partial<WorkflowPlan> | null;
   const errors: string[] = [];
   const nodeTypes: NodeType[] = ['agent', 'codex', 'tool', 'validation', 'approval', 'loop', 'fork', 'join', 'success', 'failure'];
@@ -251,7 +251,7 @@ export function validateWorkflowPlan(plan: unknown): string[] {
       if (typeof candidate.to !== 'string' || !ids.has(candidate.to)) errors.push(`Edge ${index + 1} references an unknown target node.`);
       if (candidate.condition !== undefined && typeof candidate.condition !== 'string') errors.push(`Edge ${index + 1} has an invalid condition.`);
     });
-    if (Array.isArray(value.edges)) {
+    if (validation.approvalRoutes !== false && Array.isArray(value.edges)) {
       for (const node of value.nodes as WorkflowNode[]) {
         if (node.type !== 'approval' || !node.approvalOptions?.length) continue;
         const routeConditions = new Set(value.edges.filter((edge) => edge.from === node.id).map((edge) => edge.condition?.trim().toLowerCase()).filter(Boolean));

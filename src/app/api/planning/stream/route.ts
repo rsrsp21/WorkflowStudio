@@ -28,11 +28,13 @@ export async function POST(request: Request) {
       const send = (event: unknown) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       void (async () => {
         send({ type: 'planning.started', message: 'Codex App Server planning started.' });
-        const availableSkills = await buildPlanningSkillCatalog(await stores.skills.readAll(), await discoverUserCodexSkills(user.id));
+        const availableSkills = await buildPlanningSkillCatalog(await stores.skills.readAll(), await discoverUserCodexSkills(user.id), { workflowId: (body as PlanningRequest).previousPlan?.id });
         const requestWithSkills: PlanningRequest = { ...(body as PlanningRequest), graphRepairFeedback: undefined, availableSkills };
         const result = await createValidatedPlanningPlan(createCodexPlanningAdapter({ userId: user.id }), requestWithSkills, (event) => send(event));
         if (result.ok) {
-          send({ type: 'planning.completed', result: { ...result.value, skillMatches: result.skillMatches, repairAttempts: result.repairAttempts } });
+          const eligibleIds = new Set(availableSkills.map((skill) => skill.id));
+          const reusedSkillIds = [...new Set(result.value.plan.nodes.flatMap((node) => node.skillIds))].filter((id) => eligibleIds.has(id));
+          send({ type: 'planning.completed', result: { ...result.value, reusedSkillIds, skillMatches: result.skillMatches, repairAttempts: result.repairAttempts } });
         } else send({ type: 'planning.failed', error: result.error });
         controller.close();
       })().catch((error) => { send({ type: 'planning.failed', error: { code: 'PROVIDER_FAILURE', message: error instanceof Error ? error.message : 'Planning failed.' } }); controller.close(); });

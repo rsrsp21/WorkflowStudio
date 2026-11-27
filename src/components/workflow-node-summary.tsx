@@ -31,16 +31,17 @@ function SummaryChips({ values, emptyText, limit }: { values: string[]; emptyTex
   </div>;
 }
 
-export default function WorkflowNodeSummary({ node, index, skills = [], variant = 'review' }: {
+export default function WorkflowNodeSummary({ node, index, skills = [], reusableSkillIds = [], variant = 'review' }: {
   node: WorkflowNode;
   index: number;
   skills?: Skill[];
+  reusableSkillIds?: string[];
   variant?: 'review' | 'step';
 }) {
   const skillById = new Map(skills.map((skill) => [skill.id, skill]));
   const attachedSkills = node.skillIds.map((id) => {
     const skill = skillById.get(id);
-    return { id, name: skill?.name ?? proposedSkillName(node, id), state: skill?.status ?? 'suggested' };
+    return { id, name: skill?.name ?? proposedSkillName(node, id), version: skill?.version, state: skill?.status ?? (reusableSkillIds.includes(id) ? 'published' : 'suggested') };
   });
   const createsSkill = attachedSkills.length === 0 && SKILL_BACKED_NODE_TYPES.has(node.type);
   const chipLimit = variant === 'step' ? 5 : 3;
@@ -77,7 +78,7 @@ export default function WorkflowNodeSummary({ node, index, skills = [], variant 
       <div className="node-summary-skill-list">
         {attachedSkills.map((skill) => <span className={`node-summary-skill state-${skill.state}`} key={skill.id} title={skill.name}>
           <span>{skill.name}</span>
-          <small>{skill.state === 'published' ? 'Ready' : skill.state === 'draft' ? 'Needs review' : skill.state === 'archived' ? 'Archived' : 'Suggested'}</small>
+          <small>{skill.state === 'published' ? `Ready · Reused${skill.version ? ` v${skill.version}` : ''}` : skill.state === 'draft' ? 'Needs review' : skill.state === 'archived' ? 'Archived' : 'New draft proposed'}</small>
         </span>)}
         {createsSkill && <span className="node-summary-skill state-planned"><span>{node.name} skill</span><small>Will be created</small></span>}
         {!attachedSkills.length && !createsSkill && <span className="node-summary-empty">No skill needed for this control step</span>}

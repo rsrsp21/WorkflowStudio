@@ -30,6 +30,71 @@ export interface SkillCreationExample {
 
 const WORKFLOW_EXAMPLES: WorkflowCreationExample[] = [
   {
+    id: 'end-to-end-software-delivery',
+    label: 'End-to-end software delivery',
+    name: 'Build software from requirements',
+    objective: 'Turn approved requirements into working software in the selected project folder, with reviewed architecture, incremental implementation, meaningful automated checks, and a user-accepted handoff. Support a new or existing project and choose the platform and technology stack from the requirements rather than assuming a particular product.',
+    stages: [
+      'Collect the requirements source, intended users, target platform, delivery scope, constraints, and acceptance criteria; request missing information from the user',
+      'Inspect the assigned project folder and repository guidance; distinguish an empty project from an existing application and preserve unrelated work',
+      'Normalize requirements into a traceable feature backlog and identify unresolved business decisions; obtain requirements approval',
+      'Propose the technology stack, architecture, data and API contracts, and interface flows only where the requirements need them',
+      'Create a phased implementation and verification plan with feature-sized tasks, dependencies, required configuration, and explicit completion checks; obtain build-plan approval',
+      'Set up or adapt the project foundation, dependency manifests, local configuration examples, and test tooling within the approved workspace',
+      'Implement the first usable vertical slice across the required interface, application logic, and persistence; run its focused checks and obtain user feedback',
+      'Implement the remaining approved features incrementally using the accepted plan; keep each implementation step small enough for the configured task budget',
+      'Implement required validation, authentication and authorization, error states, accessibility, and security controls according to the approved requirements',
+      'Integrate components and generate required local database migration or fixture files; request missing configuration instead of inventing credentials',
+      'Run meaningful unit and integration tests, type or static checks, and the production build where applicable; run end-to-end or smoke checks for the approved user journeys',
+      'Present actual failures and proposed targeted repairs; perform only approved repairs within bounded revision attempts, then rerun affected checks',
+      'Write setup and run documentation, placeholder environment configuration, requirement-to-implementation traceability, and a verification report with actual commands and results',
+      'Present the working project, evidence, known limitations, and acceptance checklist for final human review; package the accepted local handoff without deploying'
+    ].join('\n'),
+    decisions: [
+      'Are the requirements, acceptance criteria, platform, and in-scope features clear enough to build?',
+      'Should an existing stack be preserved, should the user choose a stack, or should a recommendation be reviewed?',
+      'Does the architecture and implementation plan fit the approved scope and execution budget?',
+      'Does the first usable slice satisfy its acceptance criteria before implementation continues?',
+      'Do the required automated checks and user journeys pass with real evidence?',
+      'Does the user accept the implementation, request a specific revision, or stop with a clearly documented partial result?'
+    ].join('\n'),
+    approvals: [
+      'Requirements gate: APPROVE REQUIREMENTS, REVISE REQUIREMENTS, or STOP',
+      'Architecture and delivery-plan gate: APPROVE BUILD PLAN, REVISE BUILD PLAN, or STOP',
+      'First usable slice gate: ACCEPT SLICE, REVISE SLICE, or STOP',
+      'Repair gate: FIX SELECTED ISSUES, CONTINUE WITH NONBLOCKING FINDINGS, or STOP; continuing never bypasses a mandatory failed check',
+      'Final acceptance gate: ACCEPT PROJECT, REVISE SELECTED FEATURES, or STOP',
+      'Every continue or revise outcome must have an outgoing route with exactly its declared keyword; revision paths must pass through a bounded loop and return to the relevant review gate',
+      'Present unresolved choices and missing configuration as user inputs at the owning step; do not invent an answer or an approval'
+    ].join('\n'),
+    constraints: [
+      'Build real source files and runnable project configuration; a plan, pseudocode, mock screenshot, or JSON description alone is not a completed application',
+      'Reuse suitable published skills and the existing project stack where possible; generate draft capabilities only when needed',
+      'Ask for the actual requirements or their file location. When requirements are already known at workflow creation, use them to generate feature-sized implementation nodes before compilation',
+      'Keep the compiled graph fixed during execution. For a large product, deliver explicitly approved phases through successive runs against the same project rather than hiding unlimited work in one agent step',
+      'Treat new scope as a human decision. Do not silently add modules, change acceptance criteria, or label partial delivery as the whole project',
+      'Require an approved workspace-write assignment and the tools needed to run local build and test commands; do not expand permissions automatically',
+      'Serialize project-writing steps. Parallelize only independent read-only analysis or review tasks; never let branches overwrite shared source files',
+      'Preserve completed code, accepted artifacts, and unrelated existing files; resume eligible failures from saved progress rather than recreating the whole project',
+      'Generate and test database changes only in an explicitly approved local or disposable environment; do not modify production data',
+      'Never commit secrets. Use configuration placeholders and request real credentials through an authorized setup path when needed',
+      'Record commands that actually ran, their results, and checks that were blocked or not run. Never claim tests, builds, or user journeys passed without execution evidence',
+      'A complete handoff requires the approved acceptance criteria and mandatory checks to pass; record discretionary tradeoffs and unfinished work explicitly',
+      'Do not push commits, publish packages, provision paid services, or deploy as part of this local build workflow'
+    ].join('\n'),
+    outputs: [
+      'Approved requirements and acceptance criteria',
+      'Architecture and technology decisions appropriate to the project',
+      'Phased feature backlog and verification plan',
+      'Implemented source code and dependency manifests in the selected project folder',
+      'Required local migration files, configuration templates, and test fixtures',
+      'Meaningful automated tests and actual build, test, and smoke-check results',
+      'Requirement-to-implementation traceability and known-issue register',
+      'Project README with installation, configuration, and run commands',
+      'Human acceptance record and local delivery handoff'
+    ].join('\n')
+  },
+  {
     id: 'product-planning-delivery',
     label: 'Product planning and UI delivery',
     name: 'Product planning and UI delivery',

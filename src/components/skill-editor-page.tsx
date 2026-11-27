@@ -12,12 +12,13 @@ type SkillForm = {
   id?: string; name: string; description: string; instructions: string; triggers: string; requiredContext: string;
   inputs: string; outputs: string; requiredPermissions: string; validationCriteria: string; source: string; author: string;
   compatibility: string; estimatedContextTokens: number; status?: Skill['status']; version?: number;
+  scope?: Skill['scope']; originalScope?: Skill['scope'];
 };
 
 function splitLines(value: string) { return value.split(/[,\n]/).map((line) => line.trim()).filter(Boolean); }
 
 function toForm(skill: Skill): SkillForm {
-  return { id: skill.id, name: skill.name, description: skill.description, instructions: skill.instructions, triggers: skill.triggers.join(', '), requiredContext: skill.requiredContext.join(', '), inputs: skill.inputs.join(', '), outputs: skill.outputs.join(', '), requiredPermissions: skill.requiredPermissions.join(', '), validationCriteria: skill.validationCriteria.join(', '), source: skill.source, author: skill.author, compatibility: skill.compatibility.join(', '), estimatedContextTokens: skill.estimatedContextTokens, status: skill.status, version: skill.version };
+  return { scope: skill.scope, originalScope: skill.scope, id: skill.id, name: skill.name, description: skill.description, instructions: skill.instructions, triggers: skill.triggers.join(', '), requiredContext: skill.requiredContext.join(', '), inputs: skill.inputs.join(', '), outputs: skill.outputs.join(', '), requiredPermissions: skill.requiredPermissions.join(', '), validationCriteria: skill.validationCriteria.join(', '), source: skill.source, author: skill.author, compatibility: skill.compatibility.join(', '), estimatedContextTokens: skill.estimatedContextTokens, status: skill.status, version: skill.version };
 }
 
 const EMPTY_FORM: SkillForm = { name: '', description: '', instructions: '', triggers: '', requiredContext: '', inputs: '', outputs: '', requiredPermissions: '', validationCriteria: '', source: 'Local registry', author: 'Workspace user', compatibility: 'Codex App Server', estimatedContextTokens: 500 };
@@ -54,7 +55,7 @@ export default function SkillEditorPage({ skillId, suggestedName = '', returnTo 
   async function save(publishAfterSave = false) {
     setSaving(true); setError('');
     try {
-      const response = await fetch('/api/skills', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...form, triggers: splitLines(form.triggers), requiredContext: splitLines(form.requiredContext), inputs: splitLines(form.inputs), outputs: splitLines(form.outputs), requiredPermissions: splitLines(form.requiredPermissions), validationCriteria: splitLines(form.validationCriteria), compatibility: splitLines(form.compatibility) }) });
+      const response = await fetch('/api/skills', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...form, originalScope: undefined, triggers: splitLines(form.triggers), requiredContext: splitLines(form.requiredContext), inputs: splitLines(form.inputs), outputs: splitLines(form.outputs), requiredPermissions: splitLines(form.requiredPermissions), validationCriteria: splitLines(form.validationCriteria), compatibility: splitLines(form.compatibility) }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.errors?.[0] || 'Skill could not be saved.');
       if (publishAfterSave) {
@@ -74,6 +75,7 @@ export default function SkillEditorPage({ skillId, suggestedName = '', returnTo 
     {loading ? <div className="route-state"><strong>Loading skill…</strong></div> : <section className="skill-page-editor">
       {!skillId && <div className="editor-example-bar"><div><strong>Start from a skill example</strong><p>Choose a reusable capability pattern, then adapt its contract before publishing.</p></div><div className="example-select skill-example-select"><SelectField ariaLabel="Use a skill creation example" value={skillExampleId} options={[{ value: '', label: 'Use skill example' }, ...SKILL_CREATION_EXAMPLES.map((example) => ({ value: example.id, label: example.label }))]} onChange={applySkillExample} /></div></div>}
       <div className="skill-form">
+        {form.originalScope && form.originalScope.kind !== 'global' && <div className="wide"><label className="approval-check"><input type="checkbox" checked={form.scope?.kind === 'global'} onChange={(event) => update('scope', event.target.checked ? { kind: 'global' } : form.originalScope)} /> Reuse across workflows</label><p>Publish this capability for your other workflows. Review the instructions and remove project-specific assumptions first. Existing published versions and running workflows keep their original scope.</p></div>}
         <div><label htmlFor="skill-name">Name</label><input id="skill-name" value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="e.g. Requirements quality review" /></div>
         <div><label htmlFor="skill-description">Description</label><input id="skill-description" value={form.description} onChange={(event) => update('description', event.target.value)} placeholder="What this skill does and when to use it" /></div>
         <div className="wide"><label htmlFor="skill-instructions">Instructions</label><textarea id="skill-instructions" rows={10} value={form.instructions} onChange={(event) => { update('instructions', event.target.value); if (!skillId) update('estimatedContextTokens', Math.max(1, Math.ceil(event.target.value.length / 4))); }} placeholder="Describe the steps, decisions, boundaries, and evidence this skill must follow." /></div>

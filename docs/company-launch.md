@@ -84,7 +84,7 @@ After the built canary is running, execute the promotion gate:
 ```powershell
 $env:WORKFLOW_STUDIO_ROLLOUT_URL='https://workflow-studio-canary.company.example'
 $env:WORKFLOW_STUDIO_EXPECTED_RELEASE_ID='release-id-from-image'
-$env:WORKFLOW_STUDIO_EXPECTED_DATABASE_SCHEMA='14'
+$env:WORKFLOW_STUDIO_EXPECTED_DATABASE_SCHEMA='15'
 $env:WORKFLOW_STUDIO_METRICS_TOKEN='secret-from-monitoring-store'
 $env:WORKFLOW_STUDIO_ROLLOUT_REPORT='release-validation/rollout.json'
 npm run qualify:rollout

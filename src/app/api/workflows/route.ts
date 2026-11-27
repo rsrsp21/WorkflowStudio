@@ -112,7 +112,9 @@ export async function POST(request: Request) {
   const availableSkills = [...existingSkills, ...attachedSkills];
   const decision = evaluateLifecycleTransition({ action, workflow: draft, skills: availableSkills });
   if (!decision.allowed) return NextResponse.json({ errors: decision.errors, warnings: decision.warnings }, { status: 400 });
-  const materialized = materializeWorkflowSkillDrafts(draft, availableSkills);
+  let materialized: ReturnType<typeof materializeWorkflowSkillDrafts>;
+  try { materialized = materializeWorkflowSkillDrafts(draft, availableSkills); }
+  catch (error) { return NextResponse.json({ errors: [error instanceof Error ? error.message : 'Skill reuse is unavailable.'] }, { status: 400 }); }
   const createdSkills = materialized.drafts.map((skill) => createSkill(skill));
   const skillErrors = [...attachedSkills, ...createdSkills].flatMap((skill) => validateSkill(skill).map((error) => `${skill.name}: ${error}`));
   if (skillErrors.length) return NextResponse.json({ errors: skillErrors }, { status: 400 });
@@ -138,7 +140,9 @@ export async function POST(request: Request) {
     if (attachedSkills.length || createdSkills.length) await skillStore.writeAll(existingSkills);
     throw error;
   }
-  return NextResponse.json({ workflow: materialized.plan, createdSkills, attachedSkills, lifecycle: decision }, { status: 201 });
+  const createdIds = new Set(createdSkills.map((skill) => skill.id));
+  const reusedSkillIds = [...new Set(materialized.plan.nodes.flatMap((node) => node.skillIds))].filter((id) => !createdIds.has(id));
+  return NextResponse.json({ workflow: materialized.plan, createdSkills, reusedSkillIds, attachedSkills, lifecycle: decision }, { status: 201 });
 }
 
 export async function DELETE(request: NextRequest) {

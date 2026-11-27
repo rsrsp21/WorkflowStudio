@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { WorkflowRun, WorkflowRunStatus } from '@/src/domain/runtime';
 import { executionProgressToken, NO_EXECUTION_PROGRESS } from '@/src/domain/execution-progress';
 
-export default function RunExecutionControl({ runId, status, active, interrupted, pending, retryable = false, recheckable = false, serverOwned = false, runtimeWaiting = false, inputRequired = false, latestError, autoStartKey = 0, onRunUpdated }: { runId: string; status: WorkflowRunStatus; active: boolean; interrupted: boolean; pending: number; retryable?: boolean; recheckable?: boolean; serverOwned?: boolean; runtimeWaiting?: boolean; inputRequired?: boolean; latestError?: string; autoStartKey?: number; onRunUpdated?: (run: WorkflowRun) => void }) {
+export default function RunExecutionControl({ runId, status, active, interrupted, pending, retryable = false, recheckable = false, serverOwned = false, runtimeWaiting = false, inputRequired = false, latestError, autoStartKey = 0, restartTarget, onRunUpdated }: { runId: string; status: WorkflowRunStatus; active: boolean; interrupted: boolean; pending: number; retryable?: boolean; recheckable?: boolean; serverOwned?: boolean; runtimeWaiting?: boolean; inputRequired?: boolean; latestError?: string; autoStartKey?: number; restartTarget?: { nodeId: string; attempt: number; iteration: number }; onRunUpdated?: (run: WorkflowRun) => void }) {
   const router = useRouter();
   const [executing, setExecuting] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -23,11 +23,11 @@ export default function RunExecutionControl({ runId, status, active, interrupted
   const disabled = serverOwned && status === 'running' || executing || active || inputRequired || terminal || status === 'paused' || pending === 0 || retryAfterUntil > 0;
   const label = executing || serverOwned && status === 'running' ? 'Running workflow…' : inputRequired ? 'Input required' : active ? 'Node running' : status === 'paused' ? 'Decision required' : status === 'completed' ? 'Run completed' : status === 'failed' ? 'Run failed' : status === 'cancelled' ? 'Run cancelled' : 'Run workflow';
 
-  async function post(endpoint: 'execute' | 'recover' | 'retry' | 'revalidate') {
+  async function post(endpoint: 'execute' | 'recover' | 'retry' | 'revalidate', explicitRestart = false) {
     const idempotencyKey = actionKeys.current[endpoint] ?? crypto.randomUUID();
     actionKeys.current[endpoint] = idempotencyKey;
     const route = endpoint === 'revalidate' ? 'retry' : endpoint;
-    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey, ...(endpoint === 'revalidate' ? { mode: 'revalidate' } : {}) }) });
+    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey, ...(endpoint === 'revalidate' ? { mode: 'revalidate' } : {}), ...(explicitRestart ? { mode: 'restart-interrupted', localWorkStopped: true, expectedNode: restartTarget ? { nodeId: restartTarget.nodeId, attempt: restartTarget.attempt, iteration: restartTarget.iteration } : undefined } : {}) }) });
     const result = await response.json() as { error?: string; errors?: string[]; run?: WorkflowRun; transition?: { kind?: string; nodeRun?: { error?: string } } };
     if (!response.ok) {
       setAutoReconnect(false);
@@ -90,10 +90,11 @@ export default function RunExecutionControl({ runId, status, active, interrupted
     }
   }
 
-  async function recover() {
+  async function recover(explicitRestart = false) {
+    if (explicitRestart && !window.confirm('Stop the companion runtime first and inspect files already written. Confirm local work has stopped: abandon the old task and run only this interrupted step again? Earlier completed steps and approvals will be kept.')) return;
     setExecuting(true);
     setError('');
-    try { await post('recover'); }
+    try { await post('recover', explicitRestart); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'The interrupted node could not be recovered.'); }
     finally { setExecuting(false); }
   }
@@ -171,6 +172,7 @@ export default function RunExecutionControl({ runId, status, active, interrupted
     {recheckable && <div><p>Correct the reported validation issues in the existing outputs, then recheck this step. Generated files and earlier approvals are preserved; validation must pass before execution continues.</p><button className="dash-button primary" type="button" disabled={executing || active || retryAfterUntil > 0} onClick={() => void retry(true)}>Recheck corrected outputs</button></div>}
     {retryable && status === 'failed' && <div><p>Continue from the failed step. Completed steps, saved inputs, and approvals are kept. The failed step runs again.</p><button className="dash-button primary" type="button" disabled={executing || active || retryAfterUntil > 0} onClick={() => void retry()}>{executing ? 'Retrying failed step…' : 'Retry failed step'}</button></div>}
     {interrupted && !executing && <button className="dash-button secondary" type="button" onClick={() => void recover()}>Recover interrupted node</button>}
+    {interrupted && !executing && <button className="dash-button secondary" type="button" onClick={() => void recover(true)}>Restart interrupted step</button>}
     {executing && !serverOwned && <button className="dash-button secondary" type="button" disabled={stopping} onClick={() => { stopRequested.current = true; continueAfterActiveNode.current = false; setAutoReconnect(false); setStopping(true); }}>{stopping ? 'Stopping after this stage…' : 'Stop after current stage'}</button>}
     <button className="dash-button primary" type="button" disabled={disabled} onClick={() => void runUntilGate()}>{label}</button>
     {!terminal && <button className="dash-button danger" type="button" disabled={cancelling} onClick={() => void cancelRun()}>{cancelling ? 'Cancelling…' : 'Cancel workflow'}</button>}

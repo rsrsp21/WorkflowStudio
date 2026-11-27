@@ -1,258 +1,268 @@
-<div align="center">
-
-<img src="./public/workflow-studio-logo.png" alt="Workflow Studio" width="120" />
+<p align="center">
+  <img src="./public/workflow-studio-logo.png" alt="Workflow Studio logo" width="180" />
+</p>
 
 # Workflow Studio
 
-### Codex does the work. Workflow Studio decides how it runs.
+### Turn AI work into a repeatable, reviewable process.
 
-Write down the outcome you want. Workflow Studio turns it into a **visible, reviewable workflow graph** of focused Codex stages, reusable skills, typed handoffs, revision loops, and human approval gates. Then it runs that workflow against your real local projects and keeps a full audit trail.
+**Design reusable workflows. Execute against real projects. Keep people in control of the decisions that matter.**
 
-![Node 24.15](https://img.shields.io/badge/node-24.15.x-339933?logo=node.js&logoColor=white)
-![Next.js 16](https://img.shields.io/badge/Next.js-16.3-000000?logo=next.js&logoColor=white)
-![React 19](https://img.shields.io/badge/React-19.2-61DAFB?logo=react&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.5-3178C6?logo=typescript&logoColor=white)
-![Mastra](https://img.shields.io/badge/Mastra-1.65-6E56CF)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
-![Tests: Vitest](https://img.shields.io/badge/tests-vitest-6E9F18?logo=vitest&logoColor=white)
+Workflow Studio is a visual platform for building and running Codex-powered AI workflows. It turns an outcome into focused steps with explicit inputs, reusable skills, approval gates and verifiable outputs, then makes their execution visible in a live graph.
 
-[Quick start](#-quick-start) · [How it works](#-how-it-works) · [Architecture](#-architecture) · [Commands](#-commands) · [Docs](#-documentation)
+A team can define a process once, review its logic, assign it to different projects and inspect what happened at every step. Project work runs through a paired local companion, using the user's Codex sign-in and approved workspace.
 
-</div>
+[Capabilities](#what-you-can-do) · [Architecture](#architecture) · [Get started](#get-started) · [First workflow](#try-a-first-workflow) · [Documentation](#documentation)
 
 ---
 
-## ✨ Why Workflow Studio?
+## A process your team can inspect
 
-Running Codex directly works well for a one-off task. Teams need more than that when the same process has to run **many times, on many projects, under the same rules**. Workflow Studio wraps Codex in that lifecycle:
+AI-assisted work often spans several handoffs: gather context, produce a draft, review evidence, request a decision and make revisions. Workflow Studio makes those handoffs explicit.
 
-| | |
-| :--- | :--- |
-| 🧭 **Plan from plain language** | Describe a goal in your own words. Codex drafts a full workflow plan: nodes, prompts, skills, input/output contracts, and open questions to answer. |
-| 🕸️ **See and edit the graph** | Workflows are typed directed graphs (`codex`, `agent`, `tool`, `validation`, `approval`, `loop`, `fork`, `join`, `success`, `failure`) that you can review and change before anything runs. |
-| 🔁 **Bounded revision loops** | `draft → review → revise → validate → approve` cycles with explicit exit conditions and maximum iteration counts. |
-| 🛂 **Human gates that can't be skipped** | Four separate lifecycle gates (draft, definition approval, project assignment, in-run approvals), so generated output never bypasses review. |
-| 🧩 **Reusable skills** | Pinned skill instructions are matched to nodes, and missing skills are drafted per workflow for you to review. |
-| ⚡ **Parallel where it's safe** | Explicit fork/join nodes and a concurrency budget run read-only branches side by side. Steps that write to the project always run alone. |
-| 🔐 **Your machine, your login** | In paired mode a local companion runs Codex with *your* ChatGPT Codex login, inside allowed project roots. The server never collects an OpenAI API key or touches your files. |
-| 🧾 **Evidence for every run** | Durable events, artifacts, transactional receipts, signed exports, and an immutable audit trail in PostgreSQL. |
+- **For delivery teams:** reuse a reviewed process across projects, with the right context and skills at each step.
+- **For reviewers:** inspect inputs, findings and artifacts before choosing the next route.
+- **For engineers:** work with typed contracts, pinned versions, bounded execution and recoverable state.
+- **For platform teams:** keep a central record of activity while local workspace access stays with each user's companion.
 
-It is **domain-neutral**: product planning is one editable example, not a built-in path.
-
----
-
-## 🚀 Quick start
-
-### Prerequisites
-
-- **Node.js 24.15.x** (pinned in `.nvmrc` / `.node-version`)
-- **PostgreSQL**, either local or managed (for example Aiven). Workflow Studio creates its own schema on startup.
-- A **ChatGPT account with Codex access**
-
-### 1. Install and configure
-
-```powershell
-npm install
-Copy-Item .env.example .env.local   # then set your PG* values
-npm run db:check                     # confirm the database is reachable
+```text
+Describe the outcome → Review the generated graph → Approve the workflow
+    → Assign a project and permissions → Compile a run
+    → Execute → Supply inputs / make decisions → Review results and evidence
 ```
 
-### 2. Sign in to Codex and start
+Saving a draft, approving a reusable definition, approving a project assignment and deciding an in-run gate are separate actions. Each has its own purpose and validation.
 
-```powershell
-npm run runtime:login
-npm run dev
-```
+## What you can do
 
-Open **http://localhost:3000** and describe your first workflow. 🎉
+| Capability | What it gives your team |
+| --- | --- |
+| **Natural-language workflow creation** | Describe the objective, stages, decisions and outputs. Review the generated plan, answer open questions and refine it before saving. |
+| **Visual graph editing** | Edit steps, connections, conditions, contracts and decision outcomes. Validate reachability, required data flow and bounded cycles before approval. |
+| **Reusable specialist skills** | Prefer suitable published skills before proposing new drafts. Review scope, versions, instructions and permissions; explicitly publish capabilities for reuse across workflows. |
+| **Project-specific assignments** | Apply the same workflow to different projects with separate inputs, skill selections and approved workspace permissions. |
+| **Compiled execution contracts** | Freeze workflow and skill versions, focused instructions, model settings, inputs, outputs and artifact requirements for a run. |
+| **Inputs throughout a workflow** | Pause when required information is missing and continue after the user supplies it, including at intermediate steps. |
+| **Human decision gates** | Offer explicit choices such as continue, revise selected work or stop. Record the decision, feedback and actor. |
+| **Conditional routes and bounded revisions** | Follow named outcomes, cap revision loops and keep retry budgets visible. Human review controls discretionary rework. |
+| **Parallel branches and joins** | Run independent read-only steps concurrently, then collect all results or use a quorum. Configure concurrency and fail-fast or collect-all behavior. |
+| **Live execution tracking** | See active nodes, selected routes, attempts, outputs, artifacts and event history. Inspect delivery and verification stages when diagnosing a wait. |
+| **Execution settings at review gates** | Adjust supported model, reasoning, verbosity and harness settings before execution or at an undecided gate. Earlier results retain their original settings. |
+| **Recoverable result delivery** | Save companion results before upload, replay pending delivery after reconnecting and apply accepted results transactionally. Retry or recheck eligible failed steps while retaining earlier completed work. |
+| **Team governance** | Configure builder, reviewer and administrator roles, delegated review and separate-reviewer policies. Organizations can share approved workflow definitions. |
+| **Operational visibility** | Export run history, download redacted support bundles, manage retention, check readiness and metrics, and rehearse backup/restore and rollout checks. |
 
-> **Tip:** `npm run dev` runs in **direct local mode**: the server starts Codex App Server on the same machine. To try the per-user setup a deployed installation uses, set `CODEX_RUNTIME_MODE=paired` and follow the [companion guide](./docs/local-runtime-companion.md).
+### Start with a familiar use case
 
-### Or with Docker Compose 🐳
+The creation form includes editable examples for end-to-end software delivery, product planning, requirements review, UI screen generation, pull request review, release readiness, incident investigation, security review, data migration validation and architecture decisions.
 
-PostgreSQL 17 and the app, in paired mode:
+For software delivery, choose **Create end-to-end product** in Studio. Provide the requirements and the scope for the current delivery, plus optional constitution principles and guardrails. The guided entry generates a reviewable workflow that requests `constitution.md`, `guardrails.md`, `specs/product.md`, `plan/phases.md`, and `plan/tasks.md` before implementation. Choose the project and review execution permissions when using the workflow. Documents and code are written during execution. Persistent product dashboards and automatic cross-run phase tracking are planned in [Phase 10](plan/phase-10-spec-driven-product-delivery.md).
 
-```powershell
-$env:PGPASSWORD = "choose-a-strong-password"
-docker compose up --build
-```
+| Workflow | Example outcome |
+| --- | --- |
+| End-to-end software delivery | A working local project built from approved requirements, with source code, tests, verification evidence and a reviewed handoff. Large scopes are delivered in approved phases. |
+| Product planning and UI delivery | Requirements, design guidance, reviewed screen artifacts and an implementation handoff. |
+| Release readiness | Evidence checks, risk findings and an explicit release-owner decision. |
+| Incident investigation | A structured account of evidence, hypotheses and recommended next steps. |
+| Architecture decision review | Compared options, documented tradeoffs and a reviewed recommendation. |
 
----
+Examples are starting points. Workflows can also support document, research and operational work when the required tools and permissions are available. External actions require an explicitly supported and authorized integration.
 
-## 🧠 How it works
+## Built for controlled execution
 
-Every workflow moves through **four separate gates**. Each one is a deliberate human decision.
+**A visible contract around every step.** The execution harness captures identity and context, runtime permissions, observability, output verification, approved adaptations and governance. Steps receive focused context and version-pinned skills; completion checks validate declared outputs and artifacts.
+
+**A durable record of progress.** PostgreSQL owns the committed run state. Revision checks, expiring execution leases and attempt identities reject stale updates. The companion saves provider results locally before delivery; identical completion uploads acknowledge the accepted result without applying it twice.
+
+**Continuation owned by the server.** Once a run is authorized, the background coordinator can continue it after the browser closes. Required inputs, human decisions, blocked actions and failures remain explicit stopping points. The application server and companion must stay running.
+
+**Permissions attached to the project.** Each assignment names an approved project root and tool policy. Read-only tasks narrow their actual sandbox. Within a run, project-writing tasks execute exclusively to avoid overlapping branch edits. Separate writable runs should not target the same root simultaneously.
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    A["💬 Describe<br/>the outcome"] --> B["🧭 Codex drafts<br/>a workflow plan"]
-    B --> G1{{"Gate 1<br/>Save draft"}}
-    G1 --> C["🕸️ Review & edit<br/>the graph"]
-    C --> G2{{"Gate 2<br/>Approve definition"}}
-    G2 --> D["📁 Assign to a<br/>local project"]
-    D --> G3{{"Gate 3<br/>Approve assignment"}}
-    G3 --> E["⚙️ Durable run<br/>on Mastra"]
-    E --> G4{{"Gate 4<br/>In-run approvals"}}
-    G4 --> F["🧾 Artifacts, receipts<br/>& audit trail"]
+    Browser["Workflow Studio UI"] --> Server["Next.js control plane<br/>APIs, governance and coordinator"]
+    Server <--> DB[("PostgreSQL<br/>Application state and Mastra checkpoints")]
+    Server <--> Mastra["Mastra<br/>Scheduling and suspend/resume"]
+    Companion["User's local companion"] -->|"Outbound authenticated requests"| Server
+    Companion --> Codex["Codex App Server"]
+    Codex --> Project["Approved local project"]
+    Companion --> Spool["Durable local result spool"]
 ```
 
-1. **Plan.** You describe what you want, with no project needed. A read-only Codex planning thread returns a structured `WorkflowPlan` and drafts any skills that are missing.
-2. **Shape.** You answer open questions, then edit nodes, edges, schemas, and skills in the graph editor.
-3. **Approve and assign.** You approve a *reusable definition*, then bind it to a specific project root with its own inputs, permissions, and overrides.
-4. **Run.** The assignment compiles into an immutable `CompiledWorkflow` plus a `HarnessV2Contract`. Mastra runs it with durable checkpoints, route selection, retries, bounded loops, and approval pauses.
+| Layer | Responsibility |
+| --- | --- |
+| **Workflow Studio domain and PostgreSQL** | Authoritative definitions, assignments, runs, routes, approvals, accepted results and audit events. |
+| **Mastra** | Scheduling, suspension/resumption and checkpoints reconciled against committed run revisions. |
+| **Local companion and Codex** | Scoped task execution, local artifact verification, durable result delivery and local action approval requests. |
+| **Browser** | Workflow design, live inspection, input submission and human decisions. |
 
----
+The default database uses two schemas: `workflow_studio` for application records and `workflow_studio_mastra` for framework storage. They share the configured PostgreSQL database. Application result commits and framework checkpoints are reconciled through durable continuation records.
 
-## 🏗️ Architecture
+The companion keeps filesystem access and Codex sign-in on the user's workstation. The control plane stores workflow/run content and receives task results, events and requested artifact previews. See the [architecture guide](./ARCHITECTURE.md) and [security boundaries](./docs/security-threat-model.md) for detail.
 
-```mermaid
-flowchart TB
-    subgraph Browser["🌐 Browser"]
-        UI["Workflow Studio UI<br/>(Next.js 16 · React 19)"]
-    end
+### Technology
 
-    subgraph CP["☁️ Control plane"]
-        API["REST + SSE API"]
-        Gov["Planning · Validation · Harness v2<br/>Auth · RBAC · Orgs"]
-        Mastra["Mastra workflow engine"]
-    end
+| Area | Implementation |
+| --- | --- |
+| Application and companion UI | Next.js App Router and React; TypeScript in the main app and JavaScript in the companion UI. |
+| Workflow orchestration | Mastra with PostgreSQL checkpoint storage. |
+| Planning and task execution | Project-pinned Codex App Server; direct local development also supports a CLI fallback. |
+| Persistence | PostgreSQL, relational ownership/index columns and validated JSON payloads. |
+| Contracts | JSON Schema, Zod and domain validators. |
+| Verification | Vitest, isolated PGlite tests and opt-in real PostgreSQL/provider qualification. |
+| Distribution | Standalone Next.js deployment, Dockerfile and a Windows source companion package with portable Node.js. |
 
-    PG[("🐘 PostgreSQL<br/>state · snapshots · audit")]
+Exact dependency versions are pinned in [package.json](./package.json), [package-lock.json](./package-lock.json) and the [companion package](./companion/package.json).
 
-    subgraph Local["💻 Your workstation"]
-        Comp["Local runtime companion"]
-        Codex["Codex App Server"]
-        Home["~/WorkflowStudio<br/>projects · skills · Codex login"]
-    end
+## Get started
 
-    UI <-->|HTTPS + SSE| API
-    API --> Gov <--> Mastra
-    Mastra <--> PG
-    API <--> PG
-    Comp <-->|outbound HTTPS only| API
-    Comp <-->|JSON-RPC over stdio| Codex
-    Codex <-->|sandboxed access| Home
-```
+### Prerequisites
 
-| Mode | Set with | What happens |
-| :--- | :--- | :--- |
-| **Direct local** | `CODEX_RUNTIME_MODE=local` *(dev default)* | The Next.js server starts Codex App Server itself and falls back to the Codex CLI if the provider fails. |
-| **Paired companion** | `CODEX_RUNTIME_MODE=paired` *(production default)* | Each user pairs their own computer with a single-use code. The companion takes only that user's jobs, runs Codex locally, keeps file access inside allowed project roots, and sends action approval requests back to the UI. |
+- **Node.js 24.15.x** and npm.
+- **PostgreSQL** with a database/login permitted to create the application's schemas and tables.
+- A **Codex sign-in** with access to a model supported by the connected runtime.
+- An approved local workspace for the companion.
 
-**Harness v2** wraps every run in six layers of governance: identity, runtime sandboxing, observability, verification contracts, human-approved adaptation, and security/audit.
+The following PowerShell commands run the app and companion from a source checkout. For an existing installation, keep your current database configuration and workspace.
 
-Full details are in **[ARCHITECTURE.md](./ARCHITECTURE.md)**.
+### 1. Install and configure
 
----
-
-## 🧰 Tech stack
-
-| Layer | Technology |
-| :--- | :--- |
-| Web app and API | Next.js 16 (App Router), React 19, TypeScript |
-| Orchestration | Mastra (`@mastra/core`, `@mastra/pg`) |
-| Agent runtime | OpenAI Codex (`@openai/codex`): App Server over stdio, CLI fallback |
-| Persistence | PostgreSQL (local, or Aiven with TLS) |
-| Contracts | Zod + JSON Schema |
-| Local companion | Standalone Next.js app with bundled portable Node |
-| Quality | Vitest, PGlite (in-memory Postgres), ESLint |
-
----
-
-## 📟 Commands
-
-| Command | What it does |
-| :--- | :--- |
-| `npm run dev` | Start the dev server on `localhost:3000` |
-| `npm run runtime:login` | Sign the local Codex runtime in to your ChatGPT account |
-| `npm run typecheck` · `lint` · `test` · `build` | The full verification suite |
-| `npm run db:check` · `db:verify` | Check connectivity · check schema, indexes, migrations, and audit triggers |
-| `npm run db:backup` · `db:restore` | Back up or restore with `pg_dump` (`db:restore -- --file <dump> --confirm`) |
-| `npm run companion:build` · `companion:package` | Build the companion · bundle it with portable Node into a release ZIP |
-| `npm run launch:check` | Launch preflight checks |
-| `npm run load:smoke` · `qualify:runtime` | Load smoke test · runtime reliability qualification |
-| `npm run retention:check` · `retention:enforce` | Preview or apply data retention schedules |
-
-Run these before every change:
+From the repository root:
 
 ```powershell
-npm run typecheck; npm run lint; npm test; npm run build
+npm ci
+npm --prefix companion ci
+
+if (!(Test-Path .env.local) -and !(Test-Path .env)) {
+  Copy-Item .env.example .env.local
+}
 ```
 
----
+Configure the database connection in `.env.local` or your existing environment. Create the database and login first; the application initializes its versioned schemas when database access starts. See [PostgreSQL and managed-database setup](./docs/database-setup.md).
 
-## 📦 Standalone companion
+```powershell
+npm run db:check
+```
 
-End users get a ZIP with portable Node and npm included, so there's nothing to install system-wide. Extract it, open PowerShell in the folder, and run:
+### 2. Start the app in companion mode
+
+```powershell
+$env:CODEX_RUNTIME_MODE="paired"
+$env:WORKFLOW_STUDIO_RUNTIME_ENGINE="mastra"
+npm run dev
+```
+
+Open [Workflow Studio](http://localhost:3000) and create or sign in to your account. Leave `WORKFLOW_STUDIO_COORDINATOR` unset for background continuation.
+
+### 3. Start and connect the companion
+
+In a second PowerShell window, from the same repository root:
+
+```powershell
+npm run companion:dev
+```
+
+Open the local address printed by the launcher. Choose your dedicated Workflow Studio folder, sign in with Codex, then pair using a code generated in **Profile → Local runtime** on the main app. Create/select projects inside the chosen folder's `projects` directory. Use companion **0.2.0 or later** for durable focused execution.
+
+For a packaged Windows companion, extract the approved ZIP and run this from its top-level folder:
 
 ```powershell
 & ".\app\tools\node\node.exe" ".\start.cjs"
 ```
 
-Setup runs automatically, and the BAT launchers are optional. Companion 0.2.0 saves results durably before delivery and replays them after interruptions. More in [companion distribution](./docs/companion-distribution.md) and [runtime reliability and parallel execution](./docs/runtime-reliability-and-parallel.md).
+The packaged companion performs first-launch setup automatically. [Companion setup and distribution](./docs/companion-distribution.md) covers pairing, signing, updates and removal.
 
----
+<details>
+<summary>Direct local development without the companion</summary>
 
-## ⚙️ Configuration
+From the repository root:
 
-All settings are documented in [`.env.example`](./.env.example). The ones you'll touch most:
-
-| Variable | Purpose |
-| :--- | :--- |
-| `PGHOST` · `PGPORT` · `PGUSER` · `PGPASSWORD` · `PGDATABASE` | PostgreSQL connection (or use `DATABASE_URL` instead) |
-| `PGSSL_MODE` · `PGSSL_CA_FILE` | TLS: `disable` locally, `verify-ca` plus a CA file for Aiven |
-| `CODEX_RUNTIME_MODE` | `local` (direct) or `paired` (companion) |
-| `WORKFLOW_STUDIO_HOME` | Dedicated folder for projects, skills, and Codex login (the global `CODEX_HOME` is ignored) |
-| `WORKFLOW_STUDIO_ENFORCE_ROLE_GATES` | Turn on role-based governance in production |
-| `WORKFLOW_STUDIO_BOOTSTRAP_ADMIN_EMAILS` | Addresses that get administrator rights on signup |
-| `WORKFLOW_STUDIO_COMPANION_CONCURRENCY` | Local worker capacity (maximum 10) |
-
----
-
-## 🗂️ Project layout
-
-```text
-src/
-  app/          Next.js pages and API routes (workflows, runs, skills, studio, auth)
-  domain/       Planning, graph validation, lifecycle policy, runtime engine, parallel runner
-  adapters/     Codex App Server / CLI, Mastra, and paired-runtime adapters
-  auth/         Sessions, RBAC, organizations
-  server/       Event streams, run coordinator, rate limits, redaction
-  storage/      PostgreSQL persistence
-companion/      Standalone local runtime companion
-scripts/        Database, packaging, qualification, and runtime CLIs
-tests/          Vitest suite
-docs/           Operations, deployment, and security guides
-plan/           Phase-by-phase delivery plan and reports
+```powershell
+npm run runtime:login
+$env:CODEX_RUNTIME_MODE="local"
+npm run dev
 ```
 
----
+This executes through the local development adapter. Use paired mode to exercise the companion's durable delivery and user/device boundary.
 
-## 📚 Documentation
+</details>
 
-| Guide | Covers |
-| :--- | :--- |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | Complete system and architecture reference |
-| [Database setup](./docs/database-setup.md) | Local PostgreSQL and Aiven |
-| [Local runtime companion](./docs/local-runtime-companion.md) | Paired mode and pairing flow |
-| [Companion distribution](./docs/companion-distribution.md) | Building, signing, and shipping the companion ZIP |
-| [Runtime reliability and parallel execution](./docs/runtime-reliability-and-parallel.md) | Fork/join, concurrency, recovery, upgrades |
-| [Deployment](./docs/deployment.md) | Running the control plane in production |
-| [Company launch runbook](./docs/company-launch.md) | Roles, production settings, load tests, launch gates |
-| [Operations runbook](./docs/operations-runbook.md) | Day-two operations |
-| [Security threat model](./docs/security-threat-model.md) | Trust boundaries and mitigations |
-| [requirements.md](./requirements.md) · [plan/](./plan/README.md) | Product requirements and delivery status |
+## Try a first workflow
 
----
+Use this as a creation prompt:
 
-## 📄 License
+> Create a project-readiness review workflow. Ask the user for the project brief and available evidence. Fork into two independent read-only steps: requirements coverage and delivery-risk review. Give each step distinct structured outputs, then join all findings. Present the result to a human gate with Continue, Request revision and Stop choices. Bound revisions to one iteration and return revised findings to the gate. Finish with a structured readiness summary. Use a concurrency budget of two; do not write files or perform external actions.
 
-Proprietary. All rights reserved. See [LICENSE](./LICENSE).
+1. Review the generated graph, open questions and skill proposals; refine the plan where needed.
+2. Review/publish required skills and approve the reusable graph. Reused capabilities are labeled in the review cards.
+3. Choose **Use workflow**, select a project, configure permissions and a supported model, and approve the assignment.
+4. Compile a new run, start it and supply the requested project brief.
+5. Watch the independent review steps in the live graph, inspect their outputs and make the human decision.
 
----
+With the server and companion running, close the run tab and reopen it to inspect persisted progress. [Parallel execution and recovery](./docs/runtime-reliability-and-parallel.md) explains joins, concurrency, retries and saved-result reconciliation. [Skill reuse](./docs/skill-reuse.md) explains how to publish a capability for other workflows without changing earlier versions.
 
-<div align="center">
+## Verification and operations
 
-**Workflow Studio** keeps agent work repeatable, reviewable, and auditable.
+```powershell
+npm run typecheck
+npm run lint
+npm test -- --maxWorkers=2
+npm run build
+```
 
-</div>
+Regression coverage includes planning/parser repair, skill reuse and scope, lifecycle approvals, typed handoffs, bounded loops, parallel joins, ownership, stale-result fencing, companion reconnects, result-spool recovery and backup validation.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run db:verify` | Check initialized tables, indexes, migrations and audit protections. |
+| `npm run qualify:runtime` | Test durable receipts, rollback, reconnects and Mastra dispatch against a generated disposable PostgreSQL database. Requires `CREATEDB`. |
+| `npm run companion:build` | Build the companion UI. |
+| `npm run companion:package -- --qualification` | Produce a separately signed qualification ZIP without replacing public production downloads. |
+| `npm run load:smoke` | Exercise configured deployed endpoints under a bounded request load. |
+| `npm run qualify:multi-instance` | Check shared sessions, pairing and runtime coordination across configured instances. |
+| `npm run qualify:rollout` | Check a deployed release's identity, readiness, security headers and companion signature. |
+
+Qualification scripts have different environment and account requirements. Follow the [company launch runbook](./docs/company-launch.md) before running them against a shared environment. The optional real-provider test is separate from default regression tests; local qualification evidence is recorded in the [runtime implementation report](./plan/phases/phase9-implementation-report.md).
+
+### Deployment boundary
+
+The repository includes a standalone Next.js build and Dockerfile. Background continuation requires an **always-running Node server** with PostgreSQL access. Each user runs a paired companion for local project work. Enable the documented role/separate-reviewer policies for governed deployments; demo defaults do not require independent reviewers.
+
+General managed connectors, simultaneous branch writers in one project and unattended external side effects are outside the current implementation. Company promotion requires a deployed companion canary, production-topology load checks, backup/restore rehearsal, security review and release-owner signing. See [deployment](./docs/deployment.md), [operations](./docs/operations-runbook.md) and the [threat model](./docs/security-threat-model.md).
+
+## Repository map
+
+```text
+src/app/          Pages, API routes and live event endpoints
+src/components/   Workflow design, skill editing and run inspection UI
+src/domain/       Graph contracts, lifecycle policy, execution and skill matching
+src/adapters/     Codex and Mastra integration boundaries
+src/storage/      PostgreSQL repositories, result application and ownership locks
+src/server/       Background coordination, event streams, rate limits and redaction
+companion/        Local setup UI, launcher and worker supervision
+scripts/          Runtime worker, result spool, schema, packaging and qualification
+tests/            Domain, API, UI, integration and failure-recovery coverage
+docs/             Setup, architecture boundaries, operations and security guidance
+plan/             Product requirements, phased delivery and implementation evidence
+```
+
+## Documentation
+
+| Need | Read |
+| --- | --- |
+| Product scope and requirements | [Requirements](./requirements.md) |
+| Architecture and implementation | [Architecture guide](./ARCHITECTURE.md) |
+| Skill matching, scope and versions | [Skill reuse](./docs/skill-reuse.md) |
+| Recover a step after a companion disconnect | [Interrupted companion recovery](./docs/interrupted-companion-recovery.md) |
+| Durable execution and parallel graphs | [Runtime guide](./docs/runtime-reliability-and-parallel.md) |
+| Database configuration and backups | [PostgreSQL setup](./docs/database-setup.md) |
+| Companion pairing and distribution | [Companion setup](./docs/companion-distribution.md) |
+| Company demonstration and promotion | [Launch runbook](./docs/company-launch.md) |
+| Runtime ownership and qualification evidence | [Implementation report](./plan/phases/phase9-implementation-report.md) |
+| Delivery phases and remaining scope | [Development plan](./plan/README.md) |
+
+## License
+
+Copyright © 2026 Sri Ram Sai Pavan Relangi. Proprietary; all rights reserved. Repository access is provided for review purposes only. See [LICENSE](./LICENSE) for the terms.
