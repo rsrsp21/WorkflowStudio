@@ -255,9 +255,14 @@ plan/             Product requirements, phased delivery and implementation evide
 | Product scope and requirements | [Requirements](./requirements.md) |
 | Architecture and implementation | [Architecture guide](./ARCHITECTURE.md) |
 | Skill matching, scope and versions | [Skill reuse](./docs/skill-reuse.md) |
+| Recover a step after a companion disconnect | [Interrupted companion recovery](./docs/interrupted-companion-recovery.md) |
 | Durable execution and parallel graphs | [Runtime guide](./docs/runtime-reliability-and-parallel.md) |
 | Database configuration and backups | [PostgreSQL setup](./docs/database-setup.md) |
 | Companion pairing and distribution | [Companion setup](./docs/companion-distribution.md) |
 | Company demonstration and promotion | [Launch runbook](./docs/company-launch.md) |
 | Runtime ownership and qualification evidence | [Implementation report](./plan/phases/phase9-implementation-report.md) |
 | Delivery phases and remaining scope | [Development plan](./plan/README.md) |
+
+## License
+
+Copyright © 2026 Sri Ram Sai Pavan Relangi. Proprietary; all rights reserved. Repository access is provided for review purposes only. See [LICENSE](./LICENSE) for the terms.
