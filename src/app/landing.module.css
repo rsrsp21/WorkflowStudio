@@ -17,7 +17,7 @@
 .header { position:relative; z-index:20; display:flex; align-items:center; justify-content:space-between; width:min(1240px,calc(100% - 48px)); height:86px; margin:0 auto; border-bottom:1px solid var(--line); }
 .brand { display:flex; align-items:center; gap:12px; font-size:14px; font-weight:650; letter-spacing:-.02em; }
 .brand img { width:58px; height:30px; object-fit:contain; filter:var(--logo-filter); }
-.brandCopy { display:flex; align-items:flex-start; flex-direction:column; gap:3px; font-family:ui-sans-serif,system-ui,sans-serif; }
+.brandCopy { display:flex; align-items:flex-start; flex-direction:column; gap:3px; font-family:var(--font-ui); }
 .brandCopy strong { font-size:14px; font-weight:600; line-height:1; }
 .header nav { display:flex; align-items:center; gap:30px; }
 .header nav > a { color:var(--soft); font-size:12px; font-weight:500; transition:color .2s; }
@@ -87,7 +87,7 @@
 .activityCard header { display:flex; align-items:center; justify-content:space-between; padding-bottom:11px; border-bottom:1px solid var(--line); color:#f0f3fa; font-size:11px; font-weight:650; letter-spacing:-.01em; }
 .activityCard header span { display:flex; align-items:center; gap:7px; }
 .activityCard header i { width:6px; height:6px; border-radius:50%; background:#5f7fff; box-shadow:0 0 8px #5f7fff; }
-.activityCard header small { color:#a6afc1; font:500 10px 'DM Mono',monospace; }
+.activityCard header small { color:#a6afc1; font:500 10px var(--font-code); }
 .activityCard p { margin:13px 0; color:#b4bdce; font-size:11px; line-height:1.55; }
 .activityCard p b { color:#f1f4fa; font-weight:650; }
 .activityCard > div { display:flex; justify-content:space-between; padding-top:11px; border-top:1px solid var(--line); color:#919caf; font-size:10px; }
@@ -112,7 +112,7 @@
 .capabilityGrid { display:grid; grid-template-columns:repeat(3,1fr); margin-top:64px; border-top:1px solid var(--line); border-left:1px solid var(--line); }
 .capabilityGrid article { position:relative; min-height:260px; padding:31px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); transition:background .25s; }
 .capabilityGrid article:hover { background:rgba(255,255,255,.025); }
-.capabilityIndex { position:absolute; top:19px; right:22px; color:#465067; font:9px 'DM Mono',monospace; }
+.capabilityIndex { position:absolute; top:19px; right:22px; color:#465067; font:9px var(--font-code); }
 .capabilityGrid article > i { display:grid; place-items:center; width:43px; height:43px; border:1px solid rgba(108,132,255,.18); border-radius:11px; background:rgba(80,104,255,.08); color:#8298ff; }
 .capabilityGrid h3 { margin:43px 0 10px; color:#eef1f7; font-size:15px; letter-spacing:-.025em; }
 .capabilityGrid p { max-width:290px; margin:0; color:#7f899d; font-size:11px; line-height:1.7; }
@@ -124,7 +124,7 @@
 .how ol { display:grid; gap:0; margin:0; padding:0; list-style:none; counter-reset:flow; }
 .how li { position:relative; display:grid; grid-template-columns:48px 1fr; gap:19px; min-height:132px; }
 .how li:not(:last-child)::after { position:absolute; top:45px; bottom:0; left:23px; width:1px; background:linear-gradient(#607aff,rgba(96,122,255,.15)); content:''; }
-.how li > span { position:relative; z-index:2; display:grid; place-items:center; width:47px; height:47px; border:1px solid rgba(103,126,255,.3); border-radius:13px; background:#101527; color:#8ca0ff; font:600 11px 'DM Mono',monospace; }
+.how li > span { position:relative; z-index:2; display:grid; place-items:center; width:47px; height:47px; border:1px solid rgba(103,126,255,.3); border-radius:13px; background:#101527; color:#8ca0ff; font:600 11px var(--font-code); }
 .how li h3 { margin:3px 0 9px; color:#eff2f8; font-size:15px; }
 .how li p { max-width:480px; margin:0; color:#7d879b; font-size:11px; line-height:1.7; }
 .finalCta { position:relative; width:min(1120px,calc(100% - 48px)); margin:0 auto 110px; overflow:hidden; padding:85px 30px; border:1px solid rgba(255,255,255,.11); border-radius:22px; background:linear-gradient(130deg,#0d1428,#13132a 54%,#20102f); text-align:center; }

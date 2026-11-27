@@ -40,18 +40,33 @@ export default function RuntimeApprovalControl({ run, approval, onRunUpdated }: 
   }
 
   const decided = Boolean(approval.decision);
+  const feedbackMissing = !feedback.trim();
+  const needsResume = !run.mastra && !options.length;
   return <section className="runtime-approval-card" aria-labelledby="runtime-approval-title">
-    <div><span className="approval-pulse" /><strong id="runtime-approval-title">Human decision required</strong></div>
-    <p>Review the selected node&apos;s inputs, artifacts, and history, then choose the exact route the workflow should take.</p>
-    {!decided && <RunExecutionSettingsControl key={run.executionConfiguration?.revision ?? 0} run={run} onRunUpdated={onRunUpdated} onEditingChange={setSettingsEditing} />}
-    {settingsEditing && <p>Save or discard execution settings before choosing a gate outcome.</p>}
+    <div><span className="approval-pulse" /><strong id="runtime-approval-title">{node?.name ?? 'Workflow decision'}</strong></div>
+    {!decided && <>
+      {node?.focusedPrompt && <p className="approval-instructions">{node.focusedPrompt}</p>}
+      <p><a href="#run-outputs">Review the results so far</a> before choosing an outcome. {needsResume ? 'After recording your decision, select Resume workflow to apply it.' : 'Your choice determines what the workflow does next.'}</p>
+      <details className="studio-disclosure"><summary>Execution settings for later steps</summary>
+        <div><RunExecutionSettingsControl key={run.executionConfiguration?.revision ?? 0} run={run} onRunUpdated={onRunUpdated} onEditingChange={setSettingsEditing} /></div>
+      </details>
+    </>}
+    {settingsEditing && <p>Save or discard execution settings before deciding.</p>}
     {!decided && revisionBlocker && <p role="status">{revisionBlocker}</p>}
     {decided ? <div className={`approval-decision ${approval.decision}`}><strong>{approval.keyword || (approval.decision === 'approved' ? 'Approved' : approval.decision === 'rejected' ? 'Rejected' : 'Revision requested')}</strong><span>{approval.decidedBy?.name} · {approval.decidedBy?.role}</span>{approval.feedback && <p>{approval.feedback}</p>}</div> : <>
       <label htmlFor={`approval-feedback-${approval.id}`}>Decision feedback</label>
-      <textarea id={`approval-feedback-${approval.id}`} rows={4} value={feedback} onChange={(event) => setFeedback(event.target.value)} placeholder="Add context for the decision. Feedback is required for revision or stop outcomes." />
-      {options.length ? <div className="approval-actions configured-outcomes">{options.map((option) => <button className={`dash-button ${option.action === 'continue' ? 'primary' : option.action === 'stop' ? 'danger' : 'secondary'}`} type="button" key={option.id} disabled={busy || settingsEditing || (option.action === 'revise' && Boolean(revisionBudgetBlocker(run, approval.nodeId, option.keyword)))} onClick={() => void submit('choose', option.keyword)}><span>{option.label}</span><small>{option.keyword}</small></button>)}</div> : <div className="approval-actions">
-        <button className="dash-button secondary" type="button" disabled={busy || settingsEditing || Boolean(revisionBlocker)} onClick={() => void submit('revision-requested')}>Request revision</button>
-        <button className="dash-button danger" type="button" disabled={busy || settingsEditing} onClick={() => void submit('rejected')}>Reject</button>
+      <textarea id={`approval-feedback-${approval.id}`} rows={3} value={feedback} onChange={(event) => setFeedback(event.target.value)} aria-describedby={`approval-help-${approval.id}`} />
+      <p id={`approval-help-${approval.id}`}>Explain what needs to change when requesting a revision, or why the run should stop.</p>
+      {options.length ? <div className="approval-actions configured-outcomes">{options.map((option) => {
+        const target = run.compiledWorkflow.edges.find((edge) => edge.from === approval.nodeId && edge.condition?.trim().toLowerCase() === option.keyword.trim().toLowerCase());
+        const nextStep = run.compiledWorkflow.nodes.find((step) => step.id === target?.to)?.name;
+        const effect = option.action === 'stop' ? 'Stop the run' : option.action === 'revise' ? 'Send back for revision' : 'Continue the workflow';
+        return <button className={`dash-button ${option.action === 'continue' ? 'primary' : option.action === 'stop' ? 'danger' : 'secondary'}`} type="button" key={option.id} disabled={busy || settingsEditing || option.action !== 'continue' && feedbackMissing || option.action === 'revise' && Boolean(revisionBudgetBlocker(run, approval.nodeId, option.keyword))} onClick={() => void submit('choose', option.keyword)}>
+          <span>{option.label}</span><small>{nextStep && option.action !== 'stop' ? `${effect} → ${nextStep}` : effect}</small>
+        </button>;
+      })}</div> : <div className="approval-actions">
+        <button className="dash-button secondary" type="button" disabled={busy || settingsEditing || feedbackMissing || Boolean(revisionBlocker)} onClick={() => void submit('revision-requested')}>Request revision</button>
+        <button className="dash-button danger" type="button" disabled={busy || settingsEditing || feedbackMissing} onClick={() => void submit('rejected')}>Reject and stop</button>
         <button className="dash-button primary" type="button" disabled={busy || settingsEditing} onClick={() => void submit('approved')}>Approve</button>
       </div>}
     </>}

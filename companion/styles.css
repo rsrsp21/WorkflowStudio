@@ -3,9 +3,9 @@
 .companion-app .step{display:flex;gap:16px;margin-top:14px;padding:22px;border:1px solid var(--border);border-radius:13px;background:var(--surface)}
 .companion-app .step-number{flex-shrink:0}
 .step-content{flex:1;min-width:0}
-.step-content h2{margin:2px 0 6px;font-size:15px}
+.step-content h2{margin:2px 0 6px;font-size:16px}
 .step-content p{color:var(--muted);font-size:12px;line-height:1.6;margin:6px 0 14px}
-.companion-app button,.button-link{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:9px 13px;border:1px solid var(--text);border-radius:9px;background:var(--text);color:var(--background);font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
+.companion-app button,.button-link{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:9px 13px;border:1px solid var(--text);border-radius:9px;background:var(--text);color:var(--background);font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
 .companion-app button.secondary{border-color:var(--border);background:var(--surface);color:var(--text)}
 .companion-app button.text-button{border-color:transparent;background:transparent;color:var(--muted)}
 .companion-app button.stop-companion{background:#b91c1c;border-color:#b91c1c;color:#fff}

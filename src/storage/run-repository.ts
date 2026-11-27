@@ -42,6 +42,14 @@ export class RunRepository {
     return await this.hydrateRows(userId, await (await getDatabase()).all<RunRow>('SELECT id, payload FROM runs WHERE user_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?', [userId, safeLimit, safeOffset]));
   }
 
+  async readOpenRuns(userId: string): Promise<WorkflowRun[]> {
+    const rows = await (await getDatabase()).all<RunRow>(
+      "SELECT id, payload FROM runs WHERE user_id = ? AND status IN ('compiled', 'running', 'paused') ORDER BY updated_at DESC LIMIT 50",
+      [userId]
+    );
+    return this.hydrateRows(userId, rows);
+  }
+
   async count(userId: string): Promise<number> {
     return Number((await (await getDatabase()).get<{ count: number | string }>('SELECT COUNT(*) AS count FROM runs WHERE user_id = ?', [userId]))?.count ?? 0);
   }

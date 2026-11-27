@@ -106,7 +106,7 @@ function RuntimeInputControl({ run, onRunUpdated }: { run: WorkflowRun; onRunUpd
 
 function ActivityFeed({ events }: { events: RunEvent[] }) {
   const activity = [...events].reverse().slice(0, 8);
-  return <section className="run-panel activity-panel"><div className="run-panel-heading"><div><h2>Codex activity</h2><p>Latest persisted runtime transitions and provider-facing work.</p></div><span>{events.length} events</span></div>{activity.length ? <ol>{activity.map((event) => <li key={event.id}><span className={`activity-dot ${event.type.includes('failed') ? 'failed' : event.type.includes('waiting') ? 'waiting' : ''}`} /><div><strong>{event.message}</strong><small>{title(event.type)} · {new Date(event.timestamp).toISOString()}</small></div></li>)}</ol> : <p className="run-empty-state">No activity recorded yet.</p>}</section>;
+  return <section className="run-panel activity-panel"><div className="run-panel-heading"><div><h2>Recent activity</h2><p>Recent updates from this run.</p></div><span>{events.length} events</span></div>{activity.length ? <ol>{activity.map((event) => <li key={event.id}><span className={`activity-dot ${event.type.includes('failed') ? 'failed' : event.type.includes('waiting') ? 'waiting' : ''}`} /><div><strong>{event.message}</strong><small>{title(event.type)} · {new Date(event.timestamp).toISOString()}</small></div></li>)}</ol> : <p className="run-empty-state">No activity recorded yet.</p>}</section>;
 }
 
 function HarnessLayers({ run }: { run: WorkflowRun }) {
@@ -119,7 +119,7 @@ function HarnessLayers({ run }: { run: WorkflowRun }) {
     { name: 'Adaptation', detail: harness.adaptation.enabled ? `${run.compiledWorkflow.approvedAdaptations?.length ?? 0} approved improvements applied · ${run.adaptationCandidates.length} candidates in this run` : 'Off by default · no silent self-modification' },
     { name: 'Governance and security', detail: `Policy v${harness.governanceAndSecurity.policyVersion} · least privilege · ${harness.governanceAndSecurity.auditJournal} audit` }
   ];
-  return <section className="run-panel harness-layers"><div className="run-panel-heading"><div><h2>Six-layer harness</h2><p>The immutable execution contract compiled with this run.</p></div><span>Contract v{harness.schemaVersion}</span></div><ol>{layers.map((layer, index) => <li key={layer.name}><span>{String(index + 1).padStart(2, '0')}</span><div><strong>{layer.name}</strong><p>{layer.detail}</p></div></li>)}</ol></section>;
+  return <section className="run-panel harness-layers"><div className="run-panel-heading"><div><h2>Execution policy details</h2><p>The immutable execution contract compiled with this run.</p></div><span>Contract v{harness.schemaVersion}</span></div><ol>{layers.map((layer, index) => <li key={layer.name}><span>{String(index + 1).padStart(2, '0')}</span><div><strong>{layer.name}</strong><p>{layer.detail}</p></div></li>)}</ol></section>;
 }
 
 function AdaptationPanel({ run, onRunUpdated }: { run: WorkflowRun; onRunUpdated: (run: WorkflowRun) => void }) {
@@ -139,19 +139,22 @@ function AdaptationPanel({ run, onRunUpdated }: { run: WorkflowRun; onRunUpdated
   return <section className="run-panel adaptation-panel"><div className="run-panel-heading"><div><h2>Improvement candidates</h2><p>Opt-in lessons from this run. Approved project or user improvements are added to future compiled runs; active runs remain immutable.</p></div><span>{run.adaptationCandidates.length} candidates</span></div>{run.adaptationCandidates.length ? <ol>{run.adaptationCandidates.map((candidate) => <li key={candidate.id}><div><strong>{run.compiledWorkflow.nodes.find((node) => node.id === candidate.nodeId)?.name ?? candidate.nodeId}</strong><p>{candidate.summary}</p><small>{title(candidate.scope)} scope · {title(candidate.status)}</small></div>{candidate.status === 'proposed' && <span><button className="dash-button secondary" type="button" disabled={busyId === candidate.id} onClick={() => void decide(candidate.id, 'rejected')}>Reject</button><button className="dash-button primary" type="button" disabled={busyId === candidate.id} onClick={() => void decide(candidate.id, 'approved')}>Approve candidate</button></span>}</li>)}</ol> : <p className="run-empty-state">No failure or revision feedback has produced a candidate.</p>}{error && <p className="run-execution-error" role="alert">{error}</p>}</section>;
 }
 
-export default function RunSummaryPage({ run: initialRun }: { run: WorkflowRun }) {
+export default function RunSummaryPage({ run: initialRun, workflowName, initialToolApprovals = [], canDecide = true }: { run: WorkflowRun; workflowName?: string; initialToolApprovals?: RuntimeToolApproval[]; canDecide?: boolean }) {
   const [run, setRun] = useState(initialRun);
-  const [selectedNodeId, setSelectedNodeId] = useState(initialRun.pendingInput?.nodeId ?? initialRun.nodeRuns.find((node) => node.status === 'running' || node.status === 'waiting-approval')?.nodeId ?? initialRun.nodeRuns[0]?.nodeId ?? '');
+  const initialAttention = initialRun.pendingInput?.nodeId ?? initialRun.nodeRuns.find((node) => node.status === 'running' || node.status === 'waiting-approval')?.nodeId;
+  const [selectedNodeId, setSelectedNodeId] = useState(initialAttention ?? initialRun.nodeRuns[0]?.nodeId ?? '');
+  const attentionNodeRef = useRef(initialAttention);
   const [clock, setClock] = useState(() => Date.parse(initialRun.updatedAt));
   const [connectionState, setConnectionState] = useState<'live' | 'reconnecting'>('live');
-  const [toolApprovals, setToolApprovals] = useState<RuntimeToolApproval[]>([]);
+  const [toolApprovals, setToolApprovals] = useState<RuntimeToolApproval[]>(initialToolApprovals);
   const [autoRunKey, setAutoRunKey] = useState(0);
   const [settingsEditing, setSettingsEditing] = useState(false);
   const updateRun = useCallback((nextRun: WorkflowRun) => {
     setRun(nextRun);
     const activeNode = nextRun.nodeRuns.find((node) => node.status === 'running' || node.status === 'waiting-approval');
-    if (nextRun.pendingInput) setSelectedNodeId(nextRun.pendingInput.nodeId);
-    else if (activeNode) setSelectedNodeId(activeNode.nodeId);
+    const attentionNode = nextRun.pendingInput?.nodeId ?? activeNode?.nodeId;
+    if (attentionNode && attentionNode !== attentionNodeRef.current) setSelectedNodeId(attentionNode);
+    attentionNodeRef.current = attentionNode;
   }, []);
 
   useEffect(() => {
@@ -183,38 +186,98 @@ export default function RunSummaryPage({ run: initialRun }: { run: WorkflowRun }
   const pendingToolApprovals = toolApprovals.filter((approval) => approval.status === 'pending');
   const counts = useMemo(() => run.nodeRuns.reduce<Record<DisplayStatus, number>>((summary, node) => { summary[displayStatus(node.status)] += 1; return summary; }, { active: 0, pending: 0, completed: 0, failed: 0, blocked: 0, 'approval-waiting': 0 }), [run.nodeRuns]);
   const retries = run.events.filter((event) => event.type === 'node.retry-scheduled').length;
-  const findings = run.nodeRuns.filter((node) => node.summary || node.error || node.output).length;
+  const stepResults = run.nodeRuns.filter((node) => node.summary || node.output);
+  const stepsInPath = run.nodeRuns.filter((node) => node.status !== 'skipped').length;
 
-  return <StudioPageShell>
-    <section className="route-heading run-heading"><div><BackButton href={`/workflows/${encodeURIComponent(run.workflowId)}/graph?assignmentId=${encodeURIComponent(run.assignmentId)}`}>Approved graph</BackButton><h1>{run.status === 'compiled' ? 'Compiled run' : 'Live workflow run'}</h1><p>Inspect every transition, decision, artifact, and approval while the frozen workflow executes.</p></div><div className="run-heading-state"><span className={`live-connection ${connectionState}`}>{connectionState === 'live' ? 'Live' : 'Reconnecting'}</span><span className={`run-status ${run.status}`}>{title(run.status)}</span></div></section>
-    <LifecycleTimeline run={run} />
-    <HarnessLayers run={run} />
-    <section className="run-live-metrics" aria-label="Run status summary">
+  const activeStep = run.compiledWorkflow.nodes.find((node) => node.id === run.nodeRuns.find((step) => step.status === 'running')?.nodeId);
+  const decisionStep = run.compiledWorkflow.nodes.find((node) => node.id === activeApproval?.nodeId);
+  const statusLabel = run.status === 'compiled' ? 'Ready to start' : title(run.status);
+  const needsAttention = Boolean(run.pendingInput || canDecide && activeApproval || pendingToolApprovals.length);
+  const currentMessage = run.pendingInput
+    ? 'A step is waiting for information.'
+    : pendingToolApprovals.length
+      ? 'The local runtime is waiting for your permission.'
+      : activeApproval
+        ? !canDecide ? 'This run is waiting for a reviewer.' : activeApproval.decision ? 'Your decision is recorded. Resume the workflow to apply it.' : `${decisionStep?.name ?? 'A workflow step'} is waiting for your decision.`
+        : run.runtimeWaiting
+          ? 'Waiting for the local runtime to reconnect.'
+          : run.status === 'compiled'
+            ? 'Your approved workflow is ready. Start it when you’re ready to begin.'
+            : activeStep
+              ? `${activeStep.name} is in progress.`
+              : run.status === 'running'
+                ? 'The workflow is ready for its next step.'
+                : run.status === 'paused'
+                  ? 'This run is paused.'
+                  : `This run ${run.status === 'completed' ? 'finished' : run.status === 'cancelled' ? 'was cancelled' : 'failed'}.`;
+
+  return <StudioPageShell className="studio-run" currentPath={`/runs/${run.id}`}>
+    <div className="studio-page-heading with-action">
+      <div><BackButton href="/runs">Runs</BackButton><h1>{workflowName ?? 'Workflow run'}</h1><p>{run.rootPath}</p></div>
+      <div className="run-heading-state">
+        {!isTerminalRunStatus(run.status) && <span className={`live-connection ${connectionState}`}>{connectionState === 'live' ? 'Live' : 'Reconnecting'}</span>}
+        <span className={`run-status ${run.status}`}>{statusLabel}</span>
+      </div>
+    </div>
+    <section className="intent-panel run-focus" aria-labelledby="run-focus-title">
+      <div>
+        <h2 id="run-focus-title">What’s happening?</h2>
+        <p className="run-focus-message" role="status">{currentMessage}</p>
+        <p>{counts.completed} of {stepsInPath} steps complete</p>
+        <progress aria-label="Steps completed" value={counts.completed} max={Math.max(1, stepsInPath)} />
+        <a className="intent-link" href="#run-outputs">View results</a>
+      </div>
+      <div className="run-next-action">
+        <h2>{needsAttention ? 'Needs your attention' : isTerminalRunStatus(run.status) && !rejectedValidation ? 'No decision needed' : 'Run controls'}</h2>
+        {run.pendingInput && <RuntimeInputControl key={`${run.pendingInput.nodeId}:${run.pendingInput.keys.join(',')}`} run={run} onRunUpdated={(updated) => { updateRun(updated); setAutoRunKey((current) => current + 1); }} />}
+        {pendingToolApprovals.map((approval) => <RuntimeToolApprovalControl key={approval.id} runId={run.id} approval={approval} onDecided={(updated) => setToolApprovals((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate))} />)}
+        {activeApproval && canDecide && <RuntimeApprovalControl key={`${activeApproval.id}:${activeApproval.decision ?? 'pending'}`} run={run} approval={activeApproval} onRunUpdated={(updated) => { updateRun(updated); if (updated.status === 'running') setAutoRunKey((current) => current + 1); }} />}
+        {activeApproval && !canDecide && <p>A reviewer or administrator can make this decision.</p>}
+        <RunExecutionControl restartTarget={run.nodeRuns.find((node) => node.status === 'running')} serverOwned={Boolean(run.executionRequested)} retryable={Boolean(failedStepForRetry(run))} recheckable={Boolean(rejectedValidation)} runId={run.id} status={run.status} active={active || settingsEditing} interrupted={interrupted} pending={pending} runtimeWaiting={Boolean(run.runtimeWaiting)} inputRequired={Boolean(run.pendingInput)} latestError={latestError} autoStartKey={autoRunKey} onRunUpdated={updateRun} />
+        {run.status === 'compiled' && <details className="studio-disclosure">
+          <summary>Execution permissions and settings</summary>
+          <div><RunExecutionSettingsControl key={run.executionConfiguration?.revision ?? 0} run={run} onRunUpdated={updateRun} onEditingChange={setSettingsEditing} /></div>
+        </details>}
+      </div>
+    </section>
+    <section className="run-panel run-outputs" id="run-outputs">
+      <div className="run-panel-heading">
+        <div><h2>What has been produced?</h2><p>Open a file or inspect the result of a workflow step.</p></div>
+        <a className="intent-link" href={`/api/runs/${encodeURIComponent(run.id)}/export?format=markdown`}>Export run report</a>
+      </div>
+      {run.artifacts.length ? <ol className="run-artifact-list">{run.artifacts.slice(-250).map((artifact) => <li key={artifact.id}><div><strong>{artifact.description}</strong><code>{artifact.path}</code><a className="dash-button secondary" href={`/api/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(artifact.id)}`} target="_blank" rel="noreferrer">Review output</a></div><small>{compiled.nodes.find((node) => node.id === artifact.nodeId)?.name ?? artifact.nodeId} · {artifact.sandboxMode} · {artifact.writeAllowed ? 'write allowed' : 'read-only'}</small></li>)}</ol> : null}
+      {stepResults.length > 0 && <ul className="step-result-list">{stepResults.slice(-4).reverse().map((step) => (
+        <li key={step.nodeId}><a className="intent-link" href="#run-step-details" onClick={() => setSelectedNodeId(step.nodeId)}>
+          {compiled.nodes.find((node) => node.id === step.nodeId)?.name ?? step.nodeId}
+        </a>{step.summary && <p>{step.summary}</p>}</li>
+      ))}</ul>}
+      {!run.artifacts.length && !stepResults.length && <p className="run-empty-state">Results appear here as steps finish.</p>}
+    </section>
+    <div className="run-evidence">
+      <div>
+        <LiveRunGraph run={run} selectedNodeId={selectedNodeId} onSelect={setSelectedNodeId} />
+        <div id="run-step-details"><NodeInspector run={run} nodeId={selectedNodeId} /></div>
+      </div>
+      <ActivityFeed events={run.events} />
+    </div>
+    <details className="studio-disclosure run-deep-details">
+      <summary>Execution details, verification, and full history</summary>
+      <div className="run-overview">
+        <section className="run-live-metrics" aria-label="Run status summary">
       {(['active', 'approval-waiting', 'pending', 'completed', 'failed', 'blocked'] as DisplayStatus[]).map((status) => <article key={status} className={status}><span>{title(status)}</span><strong>{counts[status]}</strong></article>)}
       <article><span>Elapsed</span><strong>{elapsed(run.createdAt, runElapsedEndTime(run, clock))}</strong></article><article><span>Retries</span><strong>{retries}</strong></article>
     </section>
-    {run.pendingInput && <RuntimeInputControl key={`${run.pendingInput.nodeId}:${run.pendingInput.keys.join(',')}`} run={run} onRunUpdated={(updated) => { updateRun(updated); setAutoRunKey((current) => current + 1); }} />}
-    <section className="run-summary">
-      <div className="run-overview">
-        <LiveRunGraph run={run} selectedNodeId={selectedNodeId} onSelect={setSelectedNodeId} />
-        <section className="run-panel"><div className="run-panel-heading"><div><h2>Compiled node tasks</h2><p>Live execution graph—select a node to inspect its resolved contracts and complete history.</p></div><span>{pending} pending</span></div><ol className="compiled-node-list">{compiled.nodes.map((node, index) => { const nodeRun = run.nodeRuns.find((candidate) => candidate.nodeId === node.id); const status = displayStatus(nodeRun?.status ?? 'pending'); return <li key={node.id} className={`node-run-${nodeRun?.status ?? 'pending'} ${selectedNodeId === node.id ? 'selected' : ''}`}><button type="button" onClick={() => setSelectedNodeId(node.id)} aria-pressed={selectedNodeId === node.id}><span>{String(index + 1).padStart(2, '0')}</span><div><header><strong>{node.name}</strong><small className={`node-status ${status}`}>{title(status)}</small></header><p>{node.focusedPrompt || 'No focused instructions.'}</p><dl><div><dt>Inputs</dt><dd>{node.inputKeys.join(', ') || 'None'}</dd></div><div><dt>Outputs</dt><dd>{node.outputKeys.join(', ') || 'None'}</dd></div><div><dt>Model</dt><dd>{node.type === 'approval' ? 'Human decision' : `${((['completed', 'running', 'failed'].includes(nodeRun?.status ?? '') ? nodeRun?.executionSettings?.modelSettings : undefined) ?? executionModelSettings(run, node)).model} · ${((['completed', 'running', 'failed'].includes(nodeRun?.status ?? '') ? nodeRun?.executionSettings?.modelSettings : undefined) ?? executionModelSettings(run, node)).reasoningEffort}`}</dd></div><div><dt>Attempt / loop</dt><dd>{nodeRun?.attempt ?? 0} / {nodeRun?.iteration ?? 0}</dd></div><div><dt>Artifacts</dt><dd>{nodeRun?.artifactIds.length ?? 0}</dd></div></dl></div></button></li>; })}</ol></section>
-        <NodeInspector run={run} nodeId={selectedNodeId} />
-        <section className="run-panel"><div className="run-panel-heading"><div><h2>Route decisions and loops</h2><p>Branch selections and bounded loop traversal are persisted with the run.</p></div><span>{run.edgeRuns.filter((edge) => edge.status === 'selected').length} selected</span></div><ol className="route-decision-list">{run.edgeRuns.map((edge) => <li key={edge.edgeIndex} className={`edge-run-${edge.status}`}><span>{compiled.nodes.find((node) => node.id === edge.from)?.name ?? edge.from}</span><b>→</b><span>{compiled.nodes.find((node) => node.id === edge.to)?.name ?? edge.to}</span><small>{edge.condition || 'Always'} · {edge.status}{edge.traversalCount ? ` · ${edge.traversalCount}×` : ''}</small></li>)}</ol>{Object.keys(run.loopIterations).length > 0 && <div className="loop-summary">{Object.entries(run.loopIterations).map(([id, count]) => <span key={id}>{compiled.nodes.find((node) => node.id === id)?.name ?? id}: {count}/{currentHarness.maxLoopIterations}</span>)}</div>}</section>
-        <section className="run-panel"><div className="run-panel-heading"><div><h2>Artifacts and findings</h2><p>Open generated documents and images for review before choosing a gate outcome. Use the gate’s revision option to send feedback back to the producing stage.</p></div><span>{run.artifacts.length} artifacts · {findings} findings</span></div>{run.artifacts.length ? <ol className="run-artifact-list">{run.artifacts.slice(-250).map((artifact) => <li key={artifact.id}><div><strong>{artifact.description}</strong><code>{artifact.path}</code><a className="dash-button secondary" href={`/api/runs/${encodeURIComponent(run.id)}/artifacts/${encodeURIComponent(artifact.id)}`} target="_blank" rel="noreferrer">Review output</a></div><small>{compiled.nodes.find((node) => node.id === artifact.nodeId)?.name ?? artifact.nodeId} · {artifact.sandboxMode} · {artifact.writeAllowed ? 'write allowed' : 'read-only'}</small></li>)}</ol> : <p className="run-empty-state">No artifacts recorded yet. Node summaries and structured outputs remain available in the inspector.</p>}</section>
         <section className="run-panel"><div className="run-panel-heading"><div><h2>Verification results</h2><p>Schema, artifact, gate, and completion checks remain independent from an agent success message.</p></div><span>{run.verificationResults.length} results</span></div>{run.verificationResults.length ? <ol className="verification-result-list">{[...run.verificationResults].reverse().map((result) => <li key={result.id} className={result.status}><span>{result.status === 'passed' ? '✓' : '!'}</span><div><strong>{compiled.nodes.find((node) => node.id === result.nodeId)?.name ?? result.nodeId}</strong><p>{result.message}</p><small>{result.checks.join(' · ')} · {new Date(result.verifiedAt).toISOString()}</small></div></li>)}</ol> : <p className="run-empty-state">Verification starts when the first stage returns a result.</p>}</section>
         {toolApprovals.length > 0 && <section className="run-panel"><div className="run-panel-heading"><div><h2>Governed local actions</h2><p>Commands, file changes, and temporary permissions remain tied to the task that requested them.</p></div><span>{toolApprovals.length} actions</span></div><ol className="runtime-tool-history">{toolApprovals.map((approval) => <li key={approval.id}><span className={`tool-action-status ${approval.status}`} /> <div><strong>{approval.title}</strong><p>{approval.command || approval.reason || approval.cwd || 'Local runtime action'}</p><small>{title(approval.kind)} · {title(approval.status)} · {new Date(approval.requestedAt).toISOString()}</small></div></li>)}</ol></section>}
         <AdaptationPanel run={run} onRunUpdated={updateRun} />
-        <ActivityFeed events={run.events} />
         <section className="run-panel"><div className="run-panel-heading"><div><h2>Execution history</h2><p>The append-only journal supports audit and recovery. The latest 500 events are rendered for performance; exports retain the complete journal.</p></div><span>{run.events.length} events</span></div><ol className="run-event-list">{run.events.slice(-500).reverse().map((event) => <li key={event.id}><span>{String(event.sequence).padStart(2, '0')}</span><div><strong>{event.message}</strong><small>{title(event.type)}{event.nodeId ? ` · ${compiled.nodes.find((node) => node.id === event.nodeId)?.name ?? event.nodeId}` : ''} · {new Date(event.timestamp).toISOString()}</small></div></li>)}</ol></section>
-      </div>
-      <aside className="run-sidebar">
-        {run.status === 'compiled' && <RunExecutionSettingsControl key={run.executionConfiguration?.revision ?? 0} run={run} onRunUpdated={updateRun} onEditingChange={setSettingsEditing} />}
-        {pendingToolApprovals.map((approval) => <RuntimeToolApprovalControl key={approval.id} runId={run.id} approval={approval} onDecided={(updated) => setToolApprovals((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate))} />)}
-        {activeApproval && <RuntimeApprovalControl key={`${activeApproval.id}:${activeApproval.decision ?? 'pending'}`} run={run} approval={activeApproval} onRunUpdated={(updated) => { updateRun(updated); if (updated.status === 'running') setAutoRunKey((current) => current + 1); }} />}
-        <RunExecutionControl restartTarget={run.nodeRuns.find((node) => node.status === 'running')} serverOwned={Boolean(run.executionRequested)} retryable={Boolean(failedStepForRetry(run))} recheckable={Boolean(rejectedValidation)} runId={run.id} status={run.status} active={active || settingsEditing} interrupted={interrupted} pending={pending} runtimeWaiting={Boolean(run.runtimeWaiting)} inputRequired={Boolean(run.pendingInput)} latestError={latestError} autoStartKey={autoRunKey} onRunUpdated={updateRun} />
+        <section className="run-panel"><div className="run-panel-heading"><div><h2>Route decisions and loops</h2><p>Branch selections and bounded loop traversal are persisted with the run.</p></div><span>{run.edgeRuns.filter((edge) => edge.status === 'selected').length} selected</span></div><ol className="route-decision-list">{run.edgeRuns.map((edge) => <li key={edge.edgeIndex} className={`edge-run-${edge.status}`}><span>{compiled.nodes.find((node) => node.id === edge.from)?.name ?? edge.from}</span><b>→</b><span>{compiled.nodes.find((node) => node.id === edge.to)?.name ?? edge.to}</span><small>{edge.condition || 'Always'} · {edge.status}{edge.traversalCount ? ` · ${edge.traversalCount}×` : ''}</small></li>)}</ol>{Object.keys(run.loopIterations).length > 0 && <div className="loop-summary">{Object.entries(run.loopIterations).map(([id, count]) => <span key={id}>{compiled.nodes.find((node) => node.id === id)?.name ?? id}: {count}/{currentHarness.maxLoopIterations}</span>)}</div>}</section>
+        <section className="run-panel"><div className="run-panel-heading"><div><h2>Compiled node tasks</h2><p>Live execution graph—select a node to inspect its resolved contracts and complete history.</p></div><span>{pending} pending</span></div><ol className="compiled-node-list">{compiled.nodes.map((node, index) => { const nodeRun = run.nodeRuns.find((candidate) => candidate.nodeId === node.id); const status = displayStatus(nodeRun?.status ?? 'pending'); return <li key={node.id} className={`node-run-${nodeRun?.status ?? 'pending'} ${selectedNodeId === node.id ? 'selected' : ''}`}><button type="button" onClick={() => setSelectedNodeId(node.id)} aria-pressed={selectedNodeId === node.id}><span>{String(index + 1).padStart(2, '0')}</span><div><header><strong>{node.name}</strong><small className={`node-status ${status}`}>{title(status)}</small></header><p>{node.focusedPrompt || 'No focused instructions.'}</p><dl><div><dt>Inputs</dt><dd>{node.inputKeys.join(', ') || 'None'}</dd></div><div><dt>Outputs</dt><dd>{node.outputKeys.join(', ') || 'None'}</dd></div><div><dt>Model</dt><dd>{node.type === 'approval' ? 'Human decision' : `${((['completed', 'running', 'failed'].includes(nodeRun?.status ?? '') ? nodeRun?.executionSettings?.modelSettings : undefined) ?? executionModelSettings(run, node)).model} · ${((['completed', 'running', 'failed'].includes(nodeRun?.status ?? '') ? nodeRun?.executionSettings?.modelSettings : undefined) ?? executionModelSettings(run, node)).reasoningEffort}`}</dd></div><div><dt>Attempt / loop</dt><dd>{nodeRun?.attempt ?? 0} / {nodeRun?.iteration ?? 0}</dd></div><div><dt>Artifacts</dt><dd>{nodeRun?.artifactIds.length ?? 0}</dd></div></dl></div></button></li>; })}</ol></section>
+        <LifecycleTimeline run={run} />
+        <HarnessLayers run={run} />
         <section><h2>Execution identity</h2><dl><div><dt>Run</dt><dd>{run.id}</dd></div><div><dt>Assignment</dt><dd>{run.assignmentId}</dd></div><div><dt>Project</dt><dd>{run.projectId}</dd></div><div><dt>Workflow</dt><dd>{run.workflowId} · v{run.workflowVersion}</dd></div><div><dt>Project root</dt><dd>{run.rootPath}</dd></div></dl></section>
-        <section><h2>Current execution harness</h2><dl><div><dt>Sandbox</dt><dd>{currentHarness.sandboxMode}</dd></div><div><dt>Allowed paths</dt><dd>{currentHarness.allowedWorkspacePaths.length}</dd></div><div><dt>Allowed tools</dt><dd>{currentHarness.allowedTools.length}</dd></div><div><dt>Loop usage</dt><dd>{Object.values(run.loopIterations).reduce((total, count) => total + count, 0)} / {currentHarness.maxLoopIterations}</dd></div><div><dt>Destructive approval</dt><dd>{currentHarness.requireApprovalForDestructiveActions ? 'Required' : 'Not required'}</dd></div></dl></section>
-      </aside>
-    </section>
+        <section><h2>Current execution permissions</h2><dl><div><dt>Sandbox</dt><dd>{currentHarness.sandboxMode}</dd></div><div><dt>Allowed paths</dt><dd>{currentHarness.allowedWorkspacePaths.length}</dd></div><div><dt>Allowed tools</dt><dd>{currentHarness.allowedTools.length}</dd></div><div><dt>Loop usage</dt><dd>{Object.values(run.loopIterations).reduce((total, count) => total + count, 0)} / {currentHarness.maxLoopIterations}</dd></div><div><dt>Destructive approval</dt><dd>{currentHarness.requireApprovalForDestructiveActions ? 'Required' : 'Not required'}</dd></div></dl></section>
+      </div>
+    </details>
   </StudioPageShell>;
 }

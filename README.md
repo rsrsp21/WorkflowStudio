@@ -33,6 +33,13 @@ Describe the outcome → Review the generated graph → Approve the workflow
 
 Saving a draft, approving a reusable definition, approving a project assignment and deciding an in-run gate are separate actions. Each has its own purpose and validation.
 
+## Using Studio
+
+- **Home** brings together runs you can continue and requests that need your attention. **Reviews** gives authorized reviewers access to workflow, project setup and in-run decisions.
+- **Workflows** opens each graph in **Canvas**. Choose **Step list** for a text view. **Workflow settings** contains the shared model and execution defaults. Select a step to view its instructions, skills and overrides.
+- **Set up project** shows the folder and permissions before approval. **Read and write in this folder** requires explicit confirmation.
+- **Runs** shows the current status, results and a live graph. The graph highlights active steps and the routes taken while the run progresses.
+
 ## What you can do
 
 | Capability | What it gives your team |

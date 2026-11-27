@@ -44,7 +44,7 @@ describe('companion model selection and graph approval', () => {
 
   it('allows approval of a valid graph using Luna', () => {
     expect(render()).not.toContain('id="graph-approval-blockers"');
-    expect(render()).toMatch(/<button class="dash-button primary" type="button">Approve graph<\/button>/);
+    expect(render()).toMatch(/<button class="dash-button primary" type="button">Approve workflow<\/button>/);
   });
 
   it('keeps real validation blockers visible beside the approval action', () => {

@@ -364,6 +364,14 @@ export async function listRuntimeToolApprovalsForRun(userId: string, runId: stri
   return (await (await getDatabase()).all<ToolApprovalRow>('SELECT * FROM runtime_tool_approvals WHERE user_id = ? AND run_id = ? ORDER BY requested_at DESC', [userId, runId])).map(publicToolApproval);
 }
 
+export async function listRunsWithPendingToolApprovals(userId: string): Promise<Set<string>> {
+  const rows = await (await getDatabase()).all<{ run_id: string }>(
+    "SELECT DISTINCT run_id FROM runtime_tool_approvals WHERE user_id = ? AND status = 'pending' AND expires_at > ?",
+    [userId, new Date().toISOString()]
+  );
+  return new Set(rows.map((row) => row.run_id));
+}
+
 export async function decideRuntimeToolApproval(userId: string, runId: string, approvalId: string, decision: RuntimeToolApprovalDecision, actor: { id: string; name: string; role: string }, response?: Record<string, unknown>, now = new Date()): Promise<RuntimeToolApproval | null> {
   await expireRuntimeToolApprovals(now);
   const status = decision === 'accept' ? 'accepted' : decision === 'decline' ? 'declined' : 'cancelled';

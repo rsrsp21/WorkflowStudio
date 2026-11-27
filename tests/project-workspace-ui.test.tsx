@@ -45,22 +45,22 @@ describe('application screen layout', () => {
     expect(html).not.toContain('class="sidebar"');
     expect(html).not.toContain('aria-label="Application screens"');
     expect(html).toContain('workflow-studio-logo.png');
-    expect(html).toContain('Build reliable agent workflows');
-    expect(html).toContain('Create workflow');
+    expect(html).toContain('Studio navigation');
+    expect(html).toContain('Start new work');
     expect(html).not.toContain('Create a reusable workflow');
-    expect(html).toContain('Your workflows');
+    expect(html).toContain('Use an existing workflow');
     expect(html).not.toContain('Harness defaults');
-    expect(html).toContain('Runs and monitoring');
+    expect(html).toContain('Find past runs and results');
     expect(html).not.toContain('Monitoring logs');
   });
 
   it('does not ask for a project root during reusable workflow creation', () => {
-    const html = renderToStaticMarkup(<WorkflowDashboard />);
-    expect(html).toContain('A project is chosen later, when you use it');
+    const html = renderToStaticMarkup(<WorkflowDashboard creationPage />);
+    expect(html).toContain('Create a reusable workflow');
+    expect(html).toContain('Generate draft');
     expect(html).not.toContain('Project context is attached later through “Use workflow.”');
     expect(html).not.toContain('Choose a project first.');
     expect(html).not.toContain('id="dash-project-root"');
-    expect(html).not.toContain('Generate workflow');
   });
 });
 

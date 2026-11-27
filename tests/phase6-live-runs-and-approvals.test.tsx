@@ -125,8 +125,9 @@ describe('Phase 6 live runs and runtime approvals', () => {
     expect(html).toContain('not a graph failure');
     expect(html).toContain('Approval Waiting');
     expect(html).toContain('Resolved inputs');
-    expect(html).toContain('Codex activity');
-    expect(html).toContain('Human decision required');
+    expect(html).toContain('Recent activity');
+    expect(html).toContain('Needs your attention');
+    expect(html).toContain('What has been produced?');
     expect(html).toContain('Request revision');
     expect(html).toContain('Approve');
   });

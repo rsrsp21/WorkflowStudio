@@ -1,4 +1,4 @@
-export type UiIconName = 'plus' | 'trash' | 'remove' | 'close' | 'search' | 'zoom-in' | 'zoom-out' | 'fit' | 'arrow-right' | 'input' | 'output' | 'skill' | 'user' | 'sign-out' | 'lock' | 'system' | 'sun' | 'moon' | 'eye' | 'eye-off' | 'link' | 'copy' | 'file' | 'code';
+export type UiIconName = 'plus' | 'trash' | 'remove' | 'close' | 'search' | 'zoom-in' | 'zoom-out' | 'fit' | 'arrow-right' | 'input' | 'output' | 'skill' | 'user' | 'sign-out' | 'lock' | 'system' | 'sun' | 'moon' | 'eye' | 'eye-off' | 'link' | 'copy' | 'file' | 'code' | 'home' | 'workflow' | 'activity';
 
 export default function UiIcon({ name }: { name: UiIconName }) {
   return (
@@ -15,6 +15,12 @@ export default function UiIcon({ name }: { name: UiIconName }) {
         <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /><path d="M8 8h8v8H8z" /></>
       ) : name === 'arrow-right' ? (
         <path d="M6 12h13m-6-6 6 6-6 6" />
+      ) : name === 'home' ? (
+        <path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z" />
+      ) : name === 'workflow' ? (
+        <><rect x="3" y="3" width="5" height="5" rx="1" /><rect x="16" y="3" width="5" height="5" rx="1" /><rect x="16" y="16" width="5" height="5" rx="1" /><path d="M8 5.5h8M5.5 8v10.5H16" /></>
+      ) : name === 'activity' ? (
+        <path d="M3 12h4l3-7 4 14 3-7h4" />
       ) : name === 'input' ? (
         <><path d="M4 5v14h6" /><path d="M7 12h13m-5-5 5 5-5 5" /></>
       ) : name === 'output' ? (

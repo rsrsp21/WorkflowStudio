@@ -6,7 +6,6 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { type FormEvent, useState } from 'react';
 import styles from '@/src/app/auth.module.css';
 import LandingThemeToggle from './landing-theme-toggle';
-import { BRAND_TRANSITION_EVENT } from './screen-transition';
 
 export default function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
   const router = useRouter();
@@ -24,7 +23,6 @@ export default function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.errors?.[0] ?? 'Authentication failed.');
       const requested = searchParams.get('next');
-      if (mode === 'login') window.dispatchEvent(new Event(BRAND_TRANSITION_EVENT));
       router.replace(requested?.startsWith('/') && !requested.startsWith('//') ? requested : '/studio');
       router.refresh();
     } catch (caught) { setError(caught instanceof Error ? caught.message : 'Authentication failed.'); }

@@ -11,7 +11,7 @@ vi.mock('react', async (original) => ({
   useState: (value: unknown) => [value, hooks.setState]
 }));
 
-const run = { id: 'approval-run', compiledWorkflow: { nodes: [{ id: 'direction', approvalOptions: [{ id: 'approve', label: 'Approve direction', keyword: 'approve_direction', action: 'continue' }] }] } } as unknown as WorkflowRun;
+const run = { id: 'approval-run', compiledWorkflow: { edges: [], nodes: [{ id: 'direction', approvalOptions: [{ id: 'approve', label: 'Approve direction', keyword: 'approve_direction', action: 'continue' }] }] } } as unknown as WorkflowRun;
 const approval: RuntimeApprovalRecord = { id: 'gate-first', nodeId: 'direction', taskId: 'task', attempt: 1, iteration: 0, requestedAt: '2026-10-22T00:00:00Z' };
 
 function button(tree: ReactNode): (() => void) | undefined {
@@ -48,7 +48,7 @@ describe('approval decision request keys', () => {
       if (tree.type === 'button') disabled.push(Boolean(tree.props.disabled));
       inspect(tree.props.children);
     }
-    inspect(RuntimeApprovalControl({ run: limited, approval, onRunUpdated: vi.fn() }));
+    inspect(RuntimeApprovalControl({ run: limited, approval: { ...approval, feedback: 'Stop after recording the outstanding issues.' }, onRunUpdated: vi.fn() }));
     expect(disabled).toEqual([false, true, false]);
   });
   it('sends a fresh valid key after success, including another visit to the same gate', async () => {

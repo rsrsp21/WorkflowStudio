@@ -47,7 +47,7 @@ export default function SkillsPage() {
     setDeleteId(null); await refresh();
   }
 
-  return <StudioPageShell>
+  return <StudioPageShell currentPath="/skills">
     <section className="route-heading"><div><BackButton href="/studio">Studio</BackButton><h1>Skill registry</h1><p>Manage immutable versions, compatibility, permissions, and reusable capability contracts.</p></div><Link className="dash-button primary" href="/skills/new"><UiIcon name="plus" />Create skill</Link></section>
     {error && <p className="route-banner error">{error}</p>}
     <div className="library-controls skill-library-controls"><label className="library-search"><UiIcon name="search" /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills, authors, sources, or triggers" aria-label="Search skills" /></label><SelectField ariaLabel="Filter skill scope" value={scope} onChange={(value) => setScope(value as typeof scope)} options={[{ value: 'all', label: 'All scopes' }, { value: 'global', label: 'Shared' }, { value: 'project', label: 'Project-owned' }, { value: 'workflow', label: 'Workflow-owned' }]} /><SelectField ariaLabel="Filter skill status" value={status} onChange={(value) => setStatus(value as typeof status)} options={[{ value: 'all', label: 'All states' }, { value: 'published', label: 'Available' }, { value: 'draft', label: 'Needs review' }, { value: 'archived', label: 'Archived' }]} /><span>{filtered.length} of {skills.length}</span></div>

@@ -21,7 +21,6 @@ export default function RunExecutionControl({ runId, status, active, interrupted
   const [autoReconnect, setAutoReconnect] = useState(true);
   const terminal = ['completed', 'failed', 'cancelled'].includes(status);
   const disabled = serverOwned && status === 'running' || executing || active || inputRequired || terminal || status === 'paused' || pending === 0 || retryAfterUntil > 0;
-  const label = executing || serverOwned && status === 'running' ? 'Running workflow…' : inputRequired ? 'Input required' : active ? 'Node running' : status === 'paused' ? 'Decision required' : status === 'completed' ? 'Run completed' : status === 'failed' ? 'Run failed' : status === 'cancelled' ? 'Run cancelled' : 'Run workflow';
 
   async function post(endpoint: 'execute' | 'recover' | 'retry' | 'revalidate', explicitRestart = false) {
     const idempotencyKey = actionKeys.current[endpoint] ?? crypto.randomUUID();
@@ -164,17 +163,18 @@ export default function RunExecutionControl({ runId, status, active, interrupted
   }, [serverOwned, autoStartKey, inputRequired]);
 
   return <section className="execution-lock">
-    <strong>{terminal ? 'Execution finished' : 'Workflow runner'}</strong>
     {runtimeWaiting && <p role="status">{serverOwned ? 'Waiting for your local runtime. Authorized work resumes server-side after reconnecting; you may close this page.' : 'Waiting for your local runtime. Automatic continuation requires this page to remain open.'}</p>}
     {!serverOwned && runtimeWaiting && autoReconnect && <button className="dash-button secondary" type="button" onClick={() => setAutoReconnect(false)}>Stop waiting automatically</button>}
-    <p>{terminal ? 'This run has reached a terminal state.' : 'Runs approved stages within the concurrency budget and pauses at a decision, blocked action, failure, or completion.'}</p>
     {(error || latestError) && <p className="run-execution-error" role="alert">{error || latestError}</p>}
     {recheckable && <div><p>Correct the reported validation issues in the existing outputs, then recheck this step. Generated files and earlier approvals are preserved; validation must pass before execution continues.</p><button className="dash-button primary" type="button" disabled={executing || active || retryAfterUntil > 0} onClick={() => void retry(true)}>Recheck corrected outputs</button></div>}
     {retryable && status === 'failed' && <div><p>Continue from the failed step. Completed steps, saved inputs, and approvals are kept. The failed step runs again.</p><button className="dash-button primary" type="button" disabled={executing || active || retryAfterUntil > 0} onClick={() => void retry()}>{executing ? 'Retrying failed step…' : 'Retry failed step'}</button></div>}
-    {interrupted && !executing && <button className="dash-button secondary" type="button" onClick={() => void recover()}>Recover interrupted node</button>}
-    {interrupted && !executing && <button className="dash-button secondary" type="button" onClick={() => void recover(true)}>Restart interrupted step</button>}
+    {interrupted && !executing && <details className="studio-disclosure">
+      <summary>Recovery options</summary>
+      <div><button className="dash-button secondary" type="button" onClick={() => void recover()}>Recover interrupted step</button>
+        <button className="dash-button secondary" type="button" onClick={() => void recover(true)}>Restart interrupted step</button></div>
+    </details>}
     {executing && !serverOwned && <button className="dash-button secondary" type="button" disabled={stopping} onClick={() => { stopRequested.current = true; continueAfterActiveNode.current = false; setAutoReconnect(false); setStopping(true); }}>{stopping ? 'Stopping after this stage…' : 'Stop after current stage'}</button>}
-    <button className="dash-button primary" type="button" disabled={disabled} onClick={() => void runUntilGate()}>{label}</button>
+    {(!disabled || status === 'compiled' && !inputRequired && !executing) && <button className="dash-button primary" type="button" disabled={disabled} onClick={() => void runUntilGate()}>{status === 'compiled' ? 'Start run' : 'Continue run'}</button>}
     {!terminal && <button className="dash-button danger" type="button" disabled={cancelling} onClick={() => void cancelRun()}>{cancelling ? 'Cancelling…' : 'Cancel workflow'}</button>}
   </section>;
 }

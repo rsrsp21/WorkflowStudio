@@ -55,8 +55,9 @@
 @media (max-width:850px) {
   .header { width:calc(100% - 32px); height:72px; }
   .header nav > a:not(.loginLink) { display:none; }
-  .page { grid-template-columns:1fr; gap:42px; width:min(560px,calc(100% - 32px)); padding:52px 0; }
-  .intro h1 { font-size:clamp(38px,10vw,52px); }
+  .page { grid-template-columns:1fr; gap:32px; width:min(560px,calc(100% - 32px)); padding:28px 0; }
+  .intro { grid-row:2; }
+  .intro h1 { font-size:clamp(30px,7vw,42px); }
   .card { padding:28px; }
   .footer { grid-template-columns:1fr auto; width:calc(100% - 32px); }
   .footer p { display:none; }

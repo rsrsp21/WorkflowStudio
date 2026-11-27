@@ -7,16 +7,19 @@ import { companionDefaultModel } from '@/src/domain/model-settings';
 import type { RuntimeConnection } from '@/src/domain/runtime-connection';
 import { draftWorkflowPlan, type WorkflowPlan } from '@/src/domain/models';
 import type { WorkflowRun } from '@/src/domain/runtime';
-import type { ProjectWorkflow, Skill } from '@/src/domain/workspace';
+import type { Project, ProjectWorkflow, Skill } from '@/src/domain/workspace';
 import Phase3GraphEditor from './phase3-graph-editor';
 import BackButton from './back-button';
+import AssignmentModal from './assignment-modal';
 import StudioPageShell from './studio-page-shell';
 import type { OrganizationSummary } from '@/src/storage/organization-repository';
 
-export default function WorkflowGraphPage({ workflowId, assignmentId }: { workflowId: string; assignmentId?: string }) {
+export default function WorkflowGraphPage({ workflowId, assignmentId, canReview = true }: { workflowId: string; assignmentId?: string; canReview?: boolean }) {
   const router = useRouter();
   const [availableModels, setAvailableModels] = useState<string[] | undefined>();
   const [workflow, setWorkflow] = useState<WorkflowPlan | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [settingUpProject, setSettingUpProject] = useState(false);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [assignment, setAssignment] = useState<ProjectWorkflow | undefined>();
   const [loading, setLoading] = useState(true);
@@ -44,8 +47,8 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
 
   useEffect(() => {
     const assignmentRequest = assignmentId ? fetch(`/api/assignments?id=${encodeURIComponent(assignmentId)}`) : Promise.resolve(null);
-    void Promise.all([fetch('/api/workflows'), fetch('/api/skills'), assignmentRequest, fetch('/api/runs?limit=100'), fetch('/api/organizations'), fetch('/api/runtime/connections').catch(() => null)])
-      .then(async ([workflowResponse, skillResponse, assignmentResponse, runResponse, organizationResponse, runtimeResponse]) => {
+    void Promise.all([fetch('/api/workflows'), fetch('/api/skills'), assignmentRequest, fetch('/api/runs?limit=100'), fetch('/api/organizations'), fetch('/api/runtime/connections').catch(() => null), fetch('/api/projects').catch(() => null)])
+      .then(async ([workflowResponse, skillResponse, assignmentResponse, runResponse, organizationResponse, runtimeResponse, projectsResponse]) => {
         const [workflowData, skillData, assignmentData, runData, organizationData] = await Promise.all([workflowResponse.json(), skillResponse.json(), assignmentResponse?.json(), runResponse.json(), organizationResponse.json()]);
         const selected = (workflowData.workflows as WorkflowPlan[] | undefined)?.find((candidate) => candidate.id === workflowId);
         if (!selected) throw new Error('Workflow was not found.');
@@ -58,8 +61,13 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
         const graph = selectedAssignment?.graphOverride ?? selected;
         const defaultModel = companionDefaultModel(models ?? []);
         // Pin an available default visibly before approval; never rewrite an explicit model choice.
-        setWorkflow(selectedAssignment && !graph.modelSettings?.model && defaultModel ? { ...draftWorkflowPlan(graph), modelSettings: { ...graph.modelSettings, model: defaultModel } } : graph);
+        const approvedSetup = selectedAssignment?.status === 'ready' && selectedAssignment.approval;
+        if (approvedSetup) setWorkflow({ ...graph, status: 'approved' });
+        else if (selectedAssignment && !graph.modelSettings?.model && defaultModel) setWorkflow({ ...draftWorkflowPlan(graph), modelSettings: { ...graph.modelSettings, model: defaultModel } });
+        else setWorkflow(graph);
         setSkills(skillData.skills ?? []);
+        const projectsData = await projectsResponse?.json().catch(() => null);
+        setProjects(projectsData?.projects ?? []);
         setAssignment(selectedAssignment);
         assignmentRef.current = selectedAssignment;
         setRecentRuns(((runData.runs ?? []) as WorkflowRun[]).filter((run) => run.workflowId === workflowId && (!assignmentId || run.assignmentId === assignmentId)).slice(0, 5));
@@ -170,7 +178,7 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
       const payload = { assignmentId: assignment.id, ...(organizationId ? { organizationId } : {}) };
       const response = await fetch('/api/runs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, idempotencyKey: operationKey('compile-run', payload) }) });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.errors?.join(' ') || result.error || 'Run could not be compiled.');
+      if (!response.ok) throw new Error(result.errors?.join(' ') || result.error || 'Run could not be prepared.');
       router.push(`/runs/${encodeURIComponent(result.run.id)}`);
     } catch (caught) {
       setCompileError(caught instanceof Error ? caught.message : 'Run could not be compiled.');
@@ -179,8 +187,8 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
   }
 
   const graphReturnTo = `/workflows/${workflowId}/graph${assignmentId ? `?assignmentId=${assignmentId}` : ''}`;
-  if (loading) return <StudioPageShell><div className="route-state"><strong>Loading graph…</strong><p>Preparing the workflow editor.</p></div></StudioPageShell>;
-  if (error || !workflow) return <StudioPageShell><div className="route-state error"><strong>Graph unavailable</strong><p>{error}</p><BackButton onClick={() => router.push('/studio')}>Studio</BackButton></div></StudioPageShell>;
+  if (loading) return <StudioPageShell currentPath={graphReturnTo}><div className="route-state"><strong>Loading workflow…</strong><p>Preparing the workflow editor.</p></div></StudioPageShell>;
+  if (error || !workflow) return <StudioPageShell currentPath={graphReturnTo}><div className="route-state error"><strong>Workflow unavailable</strong><p>{error}</p><BackButton onClick={() => router.push('/workflows')}>Workflows</BackButton></div></StudioPageShell>;
 
   const referencedSkillIds = Array.from(new Set(workflow.nodes.flatMap((node) => node.skillIds)));
   const workflowSkills = referencedSkillIds.map((id) => skills.find((skill) => skill.id === id));
@@ -189,12 +197,21 @@ export default function WorkflowGraphPage({ workflowId, assignmentId }: { workfl
   const needsSkillAction = unpublishedCount > 0 || unselectedCount > 0;
   const skillActionLabel = assignment ? unpublishedCount ? `Publish drafts and select all ${referencedSkillIds.length} skills` : `Select all ${referencedSkillIds.length} workflow skills` : `Publish ${unpublishedCount} draft workflow skills`;
 
-  return <StudioPageShell>
-    {assignment?.status === 'ready' && <section className="compile-bar"><div><span>Approved assignment</span><strong>Compile the last saved and approved graph into a durable run.</strong><p>Unsaved editor changes are not included. Saving changes returns the assignment to review.</p>{organizations.length > 0 && <label>Organization model policy<select value={organizationId} onChange={(event) => setOrganizationId(event.target.value)}><option value="">No organization; use workflow or system default</option>{organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}{organization.defaultModel ? ` · ${organization.defaultModel}` : ''}</option>)}</select></label>}</div><button className="dash-button primary" type="button" disabled={compiling} onClick={() => void compileRun()}>{compiling ? 'Compiling…' : 'Compile run'}</button></section>}
-    {recentRuns.length > 0 && <section className="workflow-run-strip"><div><strong>Recent runs</strong><p>Saved monitoring and evidence for this workflow.</p></div><ol>{recentRuns.map((run) => <li key={run.id}><Link href={`/runs/${encodeURIComponent(run.id)}`}><span className={`run-status ${run.status}`}>{run.status}</span><strong>{new Date(run.updatedAt).toLocaleString()}</strong><small>{run.artifacts.length} artifacts · {run.events.length} events</small></Link></li>)}</ol><Link className="dash-button secondary" href="/runs">All runs</Link></section>}
-    {compileError && <p className="route-banner error">{compileError}</p>}
-    {referencedSkillIds.length > 0 && <section className="workflow-skill-review"><div><h2>Workflow skills</h2><p>{referencedSkillIds.length} referenced · {unpublishedCount} draft{assignment ? ` · ${unselectedCount} not selected for this assignment` : ''}</p><p>Publishing makes a skill available; selecting pins its exact version to this project. Review the instructions before enabling them together. Save graph changes first.</p></div><button className="dash-button secondary" type="button" aria-expanded={skillReviewOpen} onClick={() => setSkillReviewOpen((current) => !current)}>{skillReviewOpen ? 'Hide skill review' : needsSkillAction ? 'Review and enable all' : 'Review skills'}</button>{skillReviewOpen && <div className="workflow-skill-review-details"><ol>{referencedSkillIds.map((id, index) => { const skill = workflowSkills[index]; return <li key={id}><details><summary><strong>{skill?.name ?? id}</strong><span>{skill ? `v${skill.version} · ${skill.status}` : 'Missing'}{assignment && !assignment.selectedSkills.some((reference) => reference.skillId === id) ? ' · not selected' : ''}</span></summary>{skill && <><p>{skill.description}</p><pre>{skill.instructions}</pre>{skill.requiredPermissions.length > 0 && <small>Required tools: {skill.requiredPermissions.join(', ')}</small>}</>}</details></li>; })}</ol>{needsSkillAction && <button className="dash-button primary" type="button" disabled={enablingSkills || workflowSkills.some((skill) => !skill || skill.status === 'archived')} onClick={() => void enableWorkflowSkills()}>{enablingSkills ? 'Enabling skills…' : skillActionLabel}</button>}</div>}{skillEnableError && <p className="route-banner error" role="alert">{skillEnableError}</p>}{skillEnableMessage && <p className="route-banner" role="status">{skillEnableMessage}</p>}</section>}
+  const workflowResources = (referencedSkillIds.length > 0 || Boolean(workflow.planningLogs?.length)) && <>
+    {referencedSkillIds.length > 0 && <section className="workflow-skill-review"><div><h2>Workflow skills</h2><p>{referencedSkillIds.length} referenced · {unpublishedCount} draft{assignment ? ` · ${unselectedCount} not selected for this project` : ''}</p><p>Review each skill before publishing it or adding it to your project. Save draft changes first.</p></div><button className="dash-button secondary" type="button" aria-expanded={skillReviewOpen} onClick={() => setSkillReviewOpen((current) => !current)}>{skillReviewOpen ? 'Hide skill review' : needsSkillAction ? 'Review and enable all' : 'Review skills'}</button>{skillReviewOpen && <div className="workflow-skill-review-details"><ol>{referencedSkillIds.map((id, index) => { const skill = workflowSkills[index]; return <li key={id}><details><summary><strong>{skill?.name ?? id}</strong><span>{skill ? `v${skill.version} · ${skill.status}` : 'Missing'}{assignment && !assignment.selectedSkills.some((reference) => reference.skillId === id) ? ' · not selected' : ''}</span></summary>{skill && <><p>{skill.description}</p><pre>{skill.instructions}</pre>{skill.requiredPermissions.length > 0 && <small>Required tools: {skill.requiredPermissions.join(', ')}</small>}</>}</details></li>; })}</ol>{needsSkillAction && <button className="dash-button primary" type="button" disabled={enablingSkills || workflowSkills.some((skill) => !skill || skill.status === 'archived')} onClick={() => void enableWorkflowSkills()}>{enablingSkills ? 'Enabling skills…' : skillActionLabel}</button>}</div>}{skillEnableError && <p className="route-banner error" role="alert">{skillEnableError}</p>}{skillEnableMessage && <p className="route-banner" role="status">{skillEnableMessage}</p>}</section>}
     {Boolean(workflow.planningLogs?.length) && <details className="saved-planning-log"><summary>Creation history <span>{workflow.planningLogs?.length} events</span></summary><div>{workflow.planningLogs?.map((entry, index) => <p key={`${entry}-${index}`}><time>{String(index + 1).padStart(2, '0')}</time>{entry}</p>)}</div></details>}
-    <Phase3GraphEditor key={`${workflow.id}-${assignment?.id ?? 'definition'}`} availableModels={availableModels} workflow={workflow} skills={skills} assignment={assignment} onBack={() => router.push('/studio')} onSave={save} onApprove={approve} onOpenSkill={(id) => router.push(`/skills/${encodeURIComponent(id)}/edit?returnTo=${encodeURIComponent(graphReturnTo)}`)} onCreateSkill={(name) => router.push(`/skills/new?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(graphReturnTo)}`)} onAddSkill={addSkillToAssignment} />
+  </>;
+
+  return <StudioPageShell currentPath={graphReturnTo}>
+    {settingUpProject && <AssignmentModal workflow={workflow} projects={projects} skills={skills} onClose={() => setSettingUpProject(false)} onReady={(setup) => {
+      setSettingUpProject(false);
+      router.push(`/workflows/${encodeURIComponent(workflow.id)}/graph?assignmentId=${encodeURIComponent(setup.id)}`);
+    }} />}
+    {compileError && <p className="route-banner error">{compileError}</p>}
+    <Phase3GraphEditor key={`${workflow.id}-${assignment?.id ?? 'definition'}`} availableModels={availableModels} workflow={workflow} skills={skills} assignment={assignment} workflowResources={workflowResources} canReview={canReview} onBack={() => router.push('/workflows')} onSave={save} onApprove={approve} onOpenSkill={(id) => router.push(`/skills/${encodeURIComponent(id)}/edit?returnTo=${encodeURIComponent(graphReturnTo)}`)} onCreateSkill={(name) => router.push(`/skills/new?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(graphReturnTo)}`)} onAddSkill={addSkillToAssignment} approvedAction={assignment ? <div className="prepare-run-action">
+        {organizations.length > 0 && <details className="studio-disclosure"><summary>Organization settings</summary><div>{organizations.length > 0 && <label>Organization model policy<select value={organizationId} onChange={(event) => setOrganizationId(event.target.value)}><option value="">No organization; use workflow or system default</option>{organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}{organization.defaultModel ? ` · ${organization.defaultModel}` : ''}</option>)}</select></label>}</div></details>}
+        <button className="dash-button primary" type="button" disabled={compiling} onClick={() => void compileRun()}>{compiling ? 'Preparing…' : 'Prepare run'}</button>
+      </div> : <button className="dash-button primary" type="button" onClick={() => setSettingUpProject(true)}>Set up project</button>} />
+    {recentRuns.length > 0 && <section className="workflow-run-strip"><div><strong>Recent runs</strong><p>Saved monitoring and evidence for this workflow.</p></div><ol>{recentRuns.map((run) => <li key={run.id}><Link href={`/runs/${encodeURIComponent(run.id)}`}><span className={`run-status ${run.status}`}>{run.status}</span><strong>{new Date(run.updatedAt).toLocaleString()}</strong><small>{run.artifacts.length} artifacts · {run.events.length} events</small></Link></li>)}</ol><Link className="dash-button secondary" href="/runs">All runs</Link></section>}
   </StudioPageShell>;
 }

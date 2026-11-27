@@ -36,15 +36,16 @@ export async function GET(request: Request) {
   if (permittedOwnerIds?.length === 0) return NextResponse.json({ reviews: [] }, { headers: { 'cache-control': 'no-store' } });
   const [users, workflows, records, runs] = await Promise.all([
     db.all<{ id: string; name: string; email: string }>('SELECT id, name, email FROM users'),
-    db.all<{ id: string; user_id: string; payload: string }>("SELECT id, user_id, payload FROM workflows WHERE status = 'draft' ORDER BY updated_at ASC"),
+    db.all<{ id: string; user_id: string; name: string | null; draft_payload: string | null }>("SELECT id, user_id, safe_jsonb(payload)->>'name' AS name, CASE WHEN status = 'draft' THEN payload END AS draft_payload FROM workflows ORDER BY updated_at ASC"),
     db.all<{ id: string; user_id: string; payload: string }>("SELECT id, user_id, payload FROM tenant_workspace_records WHERE kind = 'project-workflows' ORDER BY id"),
     db.all<{ id: string; user_id: string; payload: string }>("SELECT id, user_id, payload FROM runs WHERE status = 'paused' ORDER BY updated_at ASC")
   ]);
   const permitted = (userId: string) => permittedOwnerIds === null || permittedOwnerIds.includes(userId);
   const owner = new Map(users.map((user) => [user.id, { id: user.id, name: user.name, email: user.email }]));
+  const workflowNames = new Map(workflows.filter((row) => permitted(row.user_id)).map((row) => [row.id, row.name]));
   const definitions = workflows.flatMap((row) => {
-    if (!permitted(row.user_id)) return [];
-    const workflow = parse<WorkflowPlan>(row.payload);
+    if (!permitted(row.user_id) || !row.draft_payload) return [];
+    const workflow = parse<WorkflowPlan>(row.draft_payload);
     if (!workflow) return [];
     return [{ kind: 'definition' as const, id: row.id, owner: owner.get(row.user_id), name: workflow.name, version: workflow.version ?? 1, updatedAt: workflow.updatedAt, errors: validateWorkflowPlan(workflow), workflow }];
   });
@@ -52,7 +53,9 @@ export async function GET(request: Request) {
     if (!permitted(row.user_id)) return [];
     const assignment = parse<ProjectWorkflow>(row.payload);
     if (!assignment || assignment.status !== 'draft') return [];
-    return [{ kind: 'assignment' as const, id: row.id, owner: owner.get(row.user_id), name: assignment.id, version: assignment.configurationVersion ?? 1, updatedAt: assignment.updatedAt, assignment }];
+    const project = assignment.rootPath.split(/[\\/]/).filter(Boolean).at(-1);
+    const workflowName = assignment.graphOverride?.name || workflowNames.get(assignment.workflowId) || 'Workflow';
+    return [{ kind: 'assignment' as const, id: row.id, owner: owner.get(row.user_id), name: project ? `${workflowName} · ${project}` : workflowName, version: assignment.configurationVersion ?? 1, updatedAt: assignment.updatedAt, assignment }];
   });
   const gates = runs.flatMap((row) => {
     if (!permitted(row.user_id)) return [];
@@ -61,7 +64,14 @@ export async function GET(request: Request) {
     const approval = run.approvalRecords.findLast((record) => !record.decision && !record.resumedAt);
     const node = approval && run.compiledWorkflow.nodes.find((candidate) => candidate.id === approval.nodeId);
     if (!approval || !node) return [];
-    return [{ kind: 'run-gate' as const, id: row.id, owner: owner.get(row.user_id), name: run.compiledWorkflow.workflowId, version: run.compiledWorkflow.workflowVersion, updatedAt: run.updatedAt, nodeId: node.id, nodeName: node.name, approvalId: approval.id, options: node.approvalOptions ?? [], artifacts: run.artifacts.filter((artifact) => artifact.nodeId === node.id || run.nodeRuns.find((candidate) => candidate.nodeId === node.id)?.artifactIds.includes(artifact.id)) }];
+    const step = run.nodeRuns.find((candidate) => candidate.nodeId === node.id);
+    const inputs = step?.input ?? {};
+    const decisionInputs = node.inputKeys.filter((key) => Object.hasOwn(inputs, key)).slice(0, 12).map((key) => {
+      const value = inputs[key];
+      const text = typeof value === 'string' ? value : JSON.stringify(value) ?? '';
+      return { key, preview: text.length > 600 ? `${text.slice(0, 600)}…` : text };
+    });
+    return [{ kind: 'run-gate' as const, id: row.id, owner: owner.get(row.user_id), name: workflowNames.get(run.workflowId) || 'Workflow run', version: run.compiledWorkflow.workflowVersion, updatedAt: run.updatedAt, nodeId: node.id, nodeName: node.name, instructions: node.focusedPrompt, approvalId: approval.id, options: node.approvalOptions ?? [], decisionInputs, artifacts: run.artifacts.filter((artifact) => artifact.nodeId === node.id || step?.artifactIds.includes(artifact.id)) }];
   });
   return NextResponse.json({ reviews: [...definitions, ...assignments, ...gates] }, { headers: { 'cache-control': 'no-store' } });
 }

@@ -46,19 +46,18 @@ describe('Phase 4 compilation UI', () => {
   it('shows a compiled run summary with focused execution available', () => {
     const { run, planningPrompt } = compiledRun();
     const html = renderToStaticMarkup(<RunSummaryPage run={run} />);
-    expect(html).toContain('Compiled run');
+    expect(html).toContain('Ready to start');
     expect(html).toContain('Execution identity');
     expect(html).toContain('Compiled node tasks');
     expect(html).toContain('Live workflow graph');
     expect(html).toContain('Assignment inputs before execution');
     expect(html).toContain('C:\\projects\\ui');
-    expect(html).toContain('Workflow runner');
+    expect(html).toContain('Run controls');
     expect(html).toContain('Route decisions');
     expect(html).toContain('Loop usage');
-    expect(html).toContain('Artifacts');
+    expect(html).toContain('What has been produced?');
     expect(html).toContain('Execution history');
-    expect(html).toContain('Run workflow');
-    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Run workflow<\/button>/);
+    expect(html).toMatch(/<button class="dash-button primary" type="button">Start run<\/button>/);
     expect(html).toContain(run.compiledWorkflow.nodes[0].focusedPrompt);
     expect(html).not.toContain(planningPrompt);
   });
@@ -75,8 +74,9 @@ describe('Phase 4 compilation UI', () => {
   });
 
   it('connects approved graph compilation to the protected run route', async () => {
-    const [graphPage, runRoute, executionControl, executionRoute, recoveryRoute, summaryPage] = await Promise.all([
+    const [graphPage, graphEditor, runRoute, executionControl, executionRoute, recoveryRoute, summaryPage] = await Promise.all([
       readFile(path.join(process.cwd(), 'src/components/workflow-graph-page.tsx'), 'utf8'),
+      readFile(path.join(process.cwd(), 'src/components/phase3-graph-editor.tsx'), 'utf8'),
       readFile(path.join(process.cwd(), 'src/app/runs/[runId]/page.tsx'), 'utf8'),
       readFile(path.join(process.cwd(), 'src/components/run-execution-control.tsx'), 'utf8'),
       readFile(path.join(process.cwd(), 'src/app/api/runs/[runId]/execute/route.ts'), 'utf8'),
@@ -84,8 +84,8 @@ describe('Phase 4 compilation UI', () => {
       readFile(path.join(process.cwd(), 'src/components/run-summary-page.tsx'), 'utf8')
     ]);
     expect(graphPage).toContain("fetch('/api/runs'");
-    expect(graphPage).toContain('Compile run');
-    expect(graphPage).toContain('Unsaved editor changes are not included');
+    expect(graphPage).toContain('Prepare run');
+    expect(graphEditor).toContain('{approved && approvedAction}');
     expect(graphPage).toContain('router.push(`/runs/${encodeURIComponent(result.run.id)}`)');
     expect(runRoute).toContain('requirePageUser()');
     expect(runRoute).toContain('await new RunRepository().read(user.id, runId)');

@@ -62,13 +62,15 @@ Always pair status color with a text label or icon, for example `RUNNING`, `PAUS
 
 ## Typography
 
-- **Interface font:** Inter.
-- **Display and headings:** Inter, semibold or bold with tight letter spacing.
-- **Technical content:** DM Mono for prompts, schemas, identifiers, and logs.
-- Page title: 29–40px.
+- **Interface font:** Inter Variable, bundled with Studio and Companion.
+- **Display and headings:** Inter Semibold with slight negative letter spacing.
+- **Technical content:** System monospace for code, schemas, identifiers, and logs.
+- Page title: 28–42px.
+- Home title: 32–52px.
 - Section heading: 18px.
-- Body: 13–14px.
-- Metadata: 10–12px.
+- Body: 14px.
+- Controls: 13px.
+- Metadata: 11–12px.
 - Eyebrow labels: 10px, uppercase, semibold, increased letter spacing.
 
 ## Shape and elevation

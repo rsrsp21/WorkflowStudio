@@ -11,7 +11,7 @@ import { validPlan } from './fixtures';
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
 
 describe('workflow graph visual language', () => {
-  it('renders semantic icons, accessible type labels, distinct shape classes, and separate execution setup', () => {
+  it('opens on the canvas and keeps the step list and connection editing available', () => {
     const plan = validPlan();
     const types: NodeType[] = ['agent', 'codex', 'tool', 'validation', 'approval', 'loop', 'success', 'failure'];
     plan.nodes = types.map((type, index) => ({
@@ -38,20 +38,19 @@ describe('workflow graph visual language', () => {
       onAddSkill={vi.fn()}
     />);
 
-    for (const type of types) expect(html).toContain(`type-${type}`);
-    expect(html).toContain('aria-label="Validation node: validation step"');
-    expect(html).toContain('Human approval');
-    expect(html).toContain('graph-edge-layer');
-    expect(html).toContain('graph-edge related');
-    expect(html).toContain('Auto layout');
-    expect(html).toContain('aria-label="Zoom out"');
-    expect(html).toContain('aria-label="Zoom in"');
-    expect(html).toContain('aria-label="Fit graph"');
+    for (const type of types) expect(html).toContain(`${type} step`);
+    expect(html).toContain('aria-pressed="true" class="active">Canvas</button>');
+    expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*>Step list<\/button>/);
     expect(html).toContain('class="graph-viewport"');
+    expect(html).toContain('Ask for approval before this step runs');
     expect(html).toContain('Manage connections');
     expect(html).not.toContain('Runs when');
-    expect(html).toContain('Review node');
-    expect(html).toContain('Execution setup');
+    expect(html).toContain('Go to step');
+    expect(html).toContain('Workflow settings');
+    expect(html).toContain('Default model');
+    expect(html).toContain('Model for this step');
+    expect(html).toContain('Uses workflow default');
+    expect(html).toContain('Retries for new steps');
     expect(html).not.toContain('Choose a project and create an assignment before execution.');
   });
 
@@ -101,7 +100,7 @@ describe('workflow graph visual language', () => {
     ];
 
     const html = renderToStaticMarkup(<Phase3GraphEditor workflow={plan} skills={[]} onBack={vi.fn()} onSave={vi.fn()} onApprove={vi.fn()} onOpenSkill={vi.fn()} onCreateSkill={vi.fn()} onAddSkill={vi.fn()} />);
-    expect(html).toContain('Definition ready');
+    expect(html).toContain('Workflow checks passed');
     expect(html).toContain('1 non-blocking advisory');
     expect(html).toContain('Revision-cycle context');
     expect(html).not.toContain('only after a loop');
