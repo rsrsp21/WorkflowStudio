@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import RunHistoryPage from '@/src/components/run-history-page';
 import RunSummaryPage from '@/src/components/run-summary-page';
 import { compileWorkflowRun } from '@/src/domain/runtime';
 import { completeNode, startNextNode } from '@/src/domain/runtime-engine';
@@ -24,6 +25,22 @@ function compiledRun() {
 }
 
 describe('Phase 4 compilation UI', () => {
+  it('reports skipped steps separately in the run details and history', () => {
+    const { run } = compiledRun();
+    run.status = 'completed';
+    run.nodeRuns = run.nodeRuns.slice(0, 3);
+    run.nodeRuns[0].status = 'completed';
+    run.nodeRuns[1].status = 'completed';
+    run.nodeRuns[2].status = 'skipped';
+
+    const detail = renderToStaticMarkup(<RunSummaryPage run={run} />);
+    const history = renderToStaticMarkup(<RunHistoryPage initialRuns={[run]} initialTotal={1} workflowNames={{}} />);
+
+    expect(detail).toContain('2 completed · 1 skipped');
+    expect(detail).toMatch(/<progress\b(?=[^>]*aria-label="Steps completed")(?=[^>]*max="2")(?=[^>]*value="2")/);
+    expect(history).toContain('2 completed · 1 skipped');
+  });
+
   it('renders terminal elapsed time from completion rather than a later metadata update', () => {
     const { run } = compiledRun();
     run.status = 'completed';

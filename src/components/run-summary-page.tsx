@@ -10,17 +10,17 @@ import { rejectedValidationForRecheck } from '@/src/domain/rejected-validation';
 import { isTerminalRunStatus, runElapsedEndTime } from '@/src/domain/run-timing';
 import RunExecutionControl from './run-execution-control';
 import RunExecutionSettingsControl from './run-execution-settings-control';
+import { runStepProgress } from './run-step-progress';
 import { executionHarness, executionModelSettings } from '@/src/domain/execution-settings-view';
 import RuntimeApprovalControl from './runtime-approval-control';
 import RuntimeToolApprovalControl from './runtime-tool-approval-control';
 import StudioPageShell from './studio-page-shell';
 
-type DisplayStatus = 'active' | 'pending' | 'completed' | 'failed' | 'blocked' | 'approval-waiting';
+type DisplayStatus = 'active' | 'pending' | 'completed' | 'failed' | 'skipped' | 'approval-waiting';
 
 function displayStatus(status: NodeRunStatus): DisplayStatus {
   if (status === 'running') return 'active';
   if (status === 'waiting-approval') return 'approval-waiting';
-  if (status === 'skipped') return 'blocked';
   return status;
 }
 function title(value: string) {
@@ -184,10 +184,10 @@ export default function RunSummaryPage({ run: initialRun, workflowName, initialT
   const latestError = [...run.nodeRuns].reverse().find((node) => node.error)?.error ?? rejectedValidation?.summary;
   const activeApproval = [...run.approvalRecords].reverse().find((approval) => !approval.resumedAt && run.nodeRuns.find((node) => node.nodeId === approval.nodeId)?.status === 'waiting-approval');
   const pendingToolApprovals = toolApprovals.filter((approval) => approval.status === 'pending');
-  const counts = useMemo(() => run.nodeRuns.reduce<Record<DisplayStatus, number>>((summary, node) => { summary[displayStatus(node.status)] += 1; return summary; }, { active: 0, pending: 0, completed: 0, failed: 0, blocked: 0, 'approval-waiting': 0 }), [run.nodeRuns]);
+  const counts = useMemo(() => run.nodeRuns.reduce<Record<DisplayStatus, number>>((summary, node) => { summary[displayStatus(node.status)] += 1; return summary; }, { active: 0, pending: 0, completed: 0, failed: 0, skipped: 0, 'approval-waiting': 0 }), [run.nodeRuns]);
   const retries = run.events.filter((event) => event.type === 'node.retry-scheduled').length;
   const stepResults = run.nodeRuns.filter((node) => node.summary || node.output);
-  const stepsInPath = run.nodeRuns.filter((node) => node.status !== 'skipped').length;
+  const progress = runStepProgress(run);
 
   const activeStep = run.compiledWorkflow.nodes.find((node) => node.id === run.nodeRuns.find((step) => step.status === 'running')?.nodeId);
   const decisionStep = run.compiledWorkflow.nodes.find((node) => node.id === activeApproval?.nodeId);
@@ -223,8 +223,8 @@ export default function RunSummaryPage({ run: initialRun, workflowName, initialT
       <div>
         <h2 id="run-focus-title">What’s happening?</h2>
         <p className="run-focus-message" role="status">{currentMessage}</p>
-        <p>{counts.completed} of {stepsInPath} steps complete</p>
-        <progress aria-label="Steps completed" value={counts.completed} max={Math.max(1, stepsInPath)} />
+        <p>{progress.label}</p>
+        {progress.stepsInPath > 0 && <progress aria-label="Steps completed" value={progress.completed} max={progress.stepsInPath} />}
         <a className="intent-link" href="#run-outputs">View results</a>
       </div>
       <div className="run-next-action">
@@ -264,7 +264,7 @@ export default function RunSummaryPage({ run: initialRun, workflowName, initialT
       <summary>Execution details, verification, and full history</summary>
       <div className="run-overview">
         <section className="run-live-metrics" aria-label="Run status summary">
-      {(['active', 'approval-waiting', 'pending', 'completed', 'failed', 'blocked'] as DisplayStatus[]).map((status) => <article key={status} className={status}><span>{title(status)}</span><strong>{counts[status]}</strong></article>)}
+      {(['active', 'approval-waiting', 'pending', 'completed', 'failed', 'skipped'] as DisplayStatus[]).map((status) => <article key={status} className={status}><span>{title(status)}</span><strong>{counts[status]}</strong></article>)}
       <article><span>Elapsed</span><strong>{elapsed(run.createdAt, runElapsedEndTime(run, clock))}</strong></article><article><span>Retries</span><strong>{retries}</strong></article>
     </section>
         <section className="run-panel"><div className="run-panel-heading"><div><h2>Verification results</h2><p>Schema, artifact, gate, and completion checks remain independent from an agent success message.</p></div><span>{run.verificationResults.length} results</span></div>{run.verificationResults.length ? <ol className="verification-result-list">{[...run.verificationResults].reverse().map((result) => <li key={result.id} className={result.status}><span>{result.status === 'passed' ? '✓' : '!'}</span><div><strong>{compiled.nodes.find((node) => node.id === result.nodeId)?.name ?? result.nodeId}</strong><p>{result.message}</p><small>{result.checks.join(' · ')} · {new Date(result.verifiedAt).toISOString()}</small></div></li>)}</ol> : <p className="run-empty-state">Verification starts when the first stage returns a result.</p>}</section>

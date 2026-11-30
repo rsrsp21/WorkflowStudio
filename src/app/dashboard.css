@@ -753,7 +753,7 @@
 .node-status.approval-waiting { color:#c77700; }
 .node-status.completed { color:#16805c; }
 .node-status.failed { color:#d92d20; }
-.node-status.blocked { color:var(--muted); }
+.node-status.skipped { color:var(--muted); }
 .compiled-node-list > li.node-run-waiting-approval { border-color:color-mix(in srgb,#c77700 45%,var(--border)); }
 .compiled-node-list > li.node-run-skipped { opacity:.66; }
 .node-inspector { border-color:color-mix(in srgb,var(--primary) 32%,var(--border)); }
