@@ -9,4 +9,5 @@ export interface ProjectDeliverableContext {
   iteration?: number;
 }
 export function createProjectDeliverables(context: ProjectDeliverableContext): Promise<{ snapshot(): Array<[string, string]>; finish(raw: string): Promise<string> }>;
+export function decodeFocusedOutputValue(valueJson: string): unknown;
 export function loadArtifactSourceRoots(configFile: string): Promise<string[]>;

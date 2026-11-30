@@ -51,6 +51,7 @@ export function buildPlanningPrompt(request: PlanningRequest): string {
     'Distinguish recoverable deliverable defects from unrecoverable failures. For repairable file naming, manifest mapping, or contract defects, include a targeted repair and revalidation route with appropriate approvals rather than requiring a complete workflow restart. Preserve valid deliverables; do not regenerate a whole set to correct labels. Never bypass a mandatory validation, invent missing evidence, or perform unapproved repairs.',
     'When the request describes product planning and UI delivery, make the graph explicitly reachable from requirements to design, technology-stack decision, frontend architecture, backend architecture, architecture diagrams, UI screens, implementation phases, and final review. Include configured approval outcomes for PROVIDE STACK, RECOMMEND STACK, COMPARE OPTIONS and DESKTOP, MOBILE, BOTH whenever those choices are requested; do not hide these decisions in node text.',
     'Set harness.adaptationEnabled to false and harness.adaptationScope to run unless the user explicitly requests opt-in improvement capture. Adaptation may only propose a future version and may never rewrite an active workflow or skill.',
+    'Set harness.maxLoopIterations to a whole number between 1 and 100. Use 1 when the workflow has no loop nodes.',
     isGraphRepair ? `This is an automatic graph-contract repair pass. Correct every supplied issue in previousPlan while preserving the user intent, answered questions, stages, approvals, and expected outputs. Return a complete replacement plan, not a patch. Repair feedback:\n${request.graphRepairFeedback?.map((issue) => `- ${issue}`).join('\n')}` : isRevision ? 'This is a revision pass. Treat questionResponses as authoritative context, revise the previousPlan, and remove every resolved question. Return only genuinely unresolved or newly discovered questions. Do not repeat an answered question unchanged. Preserve all submitted questionResponses in plan.questionResponses.' : 'Ask precise open questions for any ambiguity that could materially change the graph, required skills, permissions, decisions, or outputs.',
     'Return an empty openQuestions array only when the workflow is sufficiently resolved for library creation.',
     `Planning request:\n${JSON.stringify(request, null, 2)}`
@@ -68,7 +69,10 @@ export function parsePlanningMessage(raw: string, planningRequestId: string, pla
   }
 
   const value = parsed.plan ? parsed : { plan: parsed, warnings: [], openQuestions: [], trace: {} };
-  const plan = value.plan;
+  const plan = value.plan as WorkflowPlan;
+  if (plan?.harness?.maxLoopIterations === 0 && Array.isArray(plan.nodes) && plan.nodes.every((node) => node?.type !== 'loop')) {
+    plan.harness.maxLoopIterations = 1;
+  }
   // Parse the typed envelope here. Cross-node route defects must reach the
   // orchestrator's bounded repair loop, then pass strict graph validation.
   const planErrors = validateWorkflowPlan(plan, { approvalRoutes: false });
@@ -80,8 +84,7 @@ export function parsePlanningMessage(raw: string, planningRequestId: string, pla
   if (responseErrors.length) {
     return failure('INVALID_PLAN', responseErrors.join(' '), planningRequestId, planningThreadId);
   }
-  const workflowPlan = plan as WorkflowPlan;
-  return { ok: true, value: { plan: workflowPlan, warnings: value.warnings as string[], openQuestions: value.openQuestions as string[], trace: { planningRequestId, planningThreadId: planningThreadId ?? (value.trace as Record<string, unknown>)?.planningThreadId as string ?? 'unknown', planId: workflowPlan.id } } };
+  return { ok: true, value: { plan, warnings: value.warnings as string[], openQuestions: value.openQuestions as string[], trace: { planningRequestId, planningThreadId: planningThreadId ?? (value.trace as Record<string, unknown>)?.planningThreadId as string ?? 'unknown', planId: plan.id } } };
 }
 
 export class CodexCliAdapter implements CodexAdapter {

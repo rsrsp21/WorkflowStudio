@@ -5,8 +5,8 @@ import { buildPlanningPrompt, parsePlanningMessage } from './codex-cli-adapter';
 import { buildFocusedTaskPrompt, parseFocusedTaskMessage } from './focused-task';
 import focusedTaskResponseSchema from './focused-task-response.schema.json';
 import planningResponseSchema from './planning-response.schema.json';
-import type { PlanningRequest, PlanningResult } from '@/src/domain/planning';
-import type { RuntimeJobKind } from '@/src/domain/runtime-connection';
+import { resolvePlanningSettings, type PlanningRequest, type PlanningResult } from '@/src/domain/planning';
+import type { RuntimeConnection, RuntimeJobKind } from '@/src/domain/runtime-connection';
 import { companionSupportsDurableResults, companionSupportsVerbosity } from '@/src/domain/runtime-connection';
 import { assertRuntimeWorkspaceBoundary } from '@/src/domain/workspace-boundary';
 import {
@@ -101,20 +101,23 @@ async function waitForRuntimeJob(
   }
 }
 
-export async function dispatchPairedRuntimeJob<TResult = RuntimeResult>(
-  userId: string,
-  kind: RuntimeJobKind,
-  payload: unknown,
-  options: { timeoutMs?: number; onEvent?: (event: CodexEvent) => void; requireDurableResults?: boolean; modelSettings?: { model: string; reasoningEffort: string; verbosity?: 'low' | 'medium' | 'high' } } = {}
-): Promise<TResult> {
-  const connection = await getOnlineRuntimeConnection(userId);
-  if (!connection) throw new RuntimeUnavailableError();
+type RuntimeDispatchOptions = { timeoutMs?: number; onEvent?: (event: CodexEvent) => void; requireDurableResults?: boolean; modelSettings?: { model: string; reasoningEffort: string; verbosity?: 'low' | 'medium' | 'high' } };
+
+async function dispatchToConnection(userId: string, connection: RuntimeConnection, kind: RuntimeJobKind, payload: unknown, options: RuntimeDispatchOptions) {
   if (options.modelSettings?.verbosity && !companionSupportsVerbosity(connection.companionVersion)) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', 'Update and restart the companion to version 0.1.1 or later to apply output verbosity.');
   if (options.requireDurableResults && !companionSupportsDurableResults(connection.companionVersion)) throw new RuntimeUnavailableError('Update and restart the companion to version 0.2.0 or later for durable results and parallel execution. Existing work has not been regenerated.');
   if (options.modelSettings && connection.supportedModels?.length && !connection.supportedModels.includes(options.modelSettings.model)) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', `The connected companion does not support the selected model: ${options.modelSettings.model}.`);
   if (options.modelSettings && connection.supportedReasoningEfforts?.length && !connection.supportedReasoningEfforts.includes(options.modelSettings.reasoningEffort)) throw new PairedRuntimeJobError('RUNTIME_OFFLINE', `The connected companion does not support the selected reasoning effort: ${options.modelSettings.reasoningEffort}.`);
   const job = await enqueueRuntimeJob(userId, connection.id, kind, payload);
-  return await waitForRuntimeJob(userId, job.id, options.timeoutMs ?? Number(process.env.CODEX_TIMEOUT_MS ?? 120000), options.onEvent, kind === 'focused-task', Boolean(options.requireDurableResults)) as TResult;
+  return waitForRuntimeJob(userId, job.id, options.timeoutMs ?? Number(process.env.CODEX_TIMEOUT_MS ?? 120000), options.onEvent, kind === 'focused-task', Boolean(options.requireDurableResults));
+}
+
+export async function dispatchPairedRuntimeJob<TResult = RuntimeResult>(
+  userId: string, kind: RuntimeJobKind, payload: unknown, options: RuntimeDispatchOptions = {}
+): Promise<TResult> {
+  const connection = await getOnlineRuntimeConnection(userId);
+  if (!connection) throw new RuntimeUnavailableError();
+  return await dispatchToConnection(userId, connection, kind, payload, options) as TResult;
 }
 
 export class PairedCodexRuntimeAdapter implements CodexAdapter {
@@ -123,19 +126,23 @@ export class PairedCodexRuntimeAdapter implements CodexAdapter {
   async createPlanningThread(request: PlanningRequest, onEvent?: (event: CodexEvent) => void): Promise<PlanningResult> {
     const planningRequestId = `planning_${crypto.randomUUID()}`;
     try {
-      const result = await dispatchPairedRuntimeJob<RuntimeResult>(this.userId, 'planning', {
+      const connection = await getOnlineRuntimeConnection(this.userId);
+      if (!connection) throw new RuntimeUnavailableError();
+      const executionSettings = resolvePlanningSettings(request.executionSettings, connection);
+      const modelSettings = { model: executionSettings.planningModel, reasoningEffort: executionSettings.planningReasoningEffort };
+      const result = await dispatchToConnection(this.userId, connection, 'planning', {
         cwd: request.workspacePath,
-        prompt: buildPlanningPrompt(request),
+        prompt: buildPlanningPrompt({ ...request, executionSettings }),
         outputSchema: planningResponseSchema,
         permission: 'read-only',
         sandbox: 'read-only',
         requireRuntimeApprovals: false,
         serviceName: 'workflow_studio_planning',
-        modelSettings: { model: request.executionSettings.planningModel, reasoningEffort: request.executionSettings.planningReasoningEffort }
+        modelSettings
       }, {
         timeoutMs: Number(process.env.CODEX_PLANNING_TIMEOUT_MS ?? 900_000),
         onEvent,
-        modelSettings: { model: request.executionSettings.planningModel, reasoningEffort: request.executionSettings.planningReasoningEffort }
+        modelSettings
       });
       if (typeof result.raw !== 'string') return providerFailure('The paired runtime completed without a final planning message.', planningRequestId);
       const threadId = typeof result.providerThreadId === 'string' ? result.providerThreadId : undefined;

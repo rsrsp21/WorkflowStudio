@@ -1,6 +1,6 @@
 import type { CodexFocusedTaskRequest, CodexFocusedTaskResult, CodexFocusedTaskTrace } from './codex-adapter';
 import { assertRuntimeWorkspaceBoundary, resolveArtifactPath } from '@/src/domain/workspace-boundary';
-import { createProjectDeliverables, loadArtifactSourceRoots } from '@/scripts/project-deliverables.cjs';
+import { createProjectDeliverables, decodeFocusedOutputValue, loadArtifactSourceRoots } from '@/scripts/project-deliverables.cjs';
 import { studioPaths } from '@/scripts/studio-home.cjs';
 import path from 'node:path';
 
@@ -79,7 +79,7 @@ export function parseFocusedTaskMessage(raw: string, request: CodexFocusedTaskRe
     if (!plainObject(item) || typeof item.key !== 'string' || typeof item.valueJson !== 'string') throw new Error('Focused node output entry is invalid.');
     if (!request.outputKeys.includes(item.key)) throw new Error(`Focused node returned an unexpected output key: ${item.key}.`);
     if (Object.hasOwn(output, item.key)) throw new Error(`Focused node returned a duplicate output key: ${item.key}.`);
-    try { output[item.key] = JSON.parse(item.valueJson); } catch { throw new Error(`Focused node output ${item.key} is not valid JSON text.`); }
+    output[item.key] = decodeFocusedOutputValue(item.valueJson);
   }
   const missing = request.outputKeys.filter((key) => !Object.hasOwn(output, key));
   if (missing.length) throw new Error(`Focused node output is missing required keys: ${missing.join(', ')}.`);

@@ -2,6 +2,11 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
+function decodeFocusedOutputValue(valueJson) {
+  try { return JSON.parse(valueJson); }
+  catch { return valueJson; }
+}
+
 function inside(candidate, root) {
   const relative = path.relative(root, candidate);
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
@@ -77,7 +82,7 @@ async function createProjectDeliverables(context) {
     for (const [key, value] of Object.entries(context.trace)) if (response.trace?.[key] !== value) throw new Error(`Focused task deliverable trace does not match ${key}.`);
     const outputs = response.outputs.map((item) => {
       if (typeof item?.key !== 'string' || typeof item.valueJson !== 'string') throw new Error('Focused task output entry is invalid.');
-      return { item, value: JSON.parse(item.valueJson) };
+      return { item, value: decodeFocusedOutputValue(item.valueJson) };
     });
     const candidates = new Map();
     for (const artifact of response.artifacts) {
@@ -158,4 +163,4 @@ async function createProjectDeliverables(context) {
   } } };
 }
 
-module.exports = { createProjectDeliverables, loadArtifactSourceRoots };
+module.exports = { createProjectDeliverables, decodeFocusedOutputValue, loadArtifactSourceRoots };

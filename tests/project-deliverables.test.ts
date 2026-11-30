@@ -26,6 +26,16 @@ function files(output: unknown, paths: string[]) {
 }
 
 describe('project delivery for all workflow file types', () => {
+  it('delivers plain text alongside JSON values from a read-only task', async () => {
+    const task = await session(false);
+    const response = JSON.parse(result(5));
+    response.outputs.push({ key: 'confirmationDraft', valueJson: 'Confirmed: the total is 5.' });
+    const delivered = JSON.parse(await task.finish(JSON.stringify(response)));
+
+    expect(delivered.outputs.map(({ valueJson }: { valueJson: string }) => JSON.parse(valueJson)))
+      .toEqual([5, 'Confirmed: the total is 5.']);
+  });
+
   it('verifies edits to existing project files and preserves their location', async () => {
     const file = path.join(root, 'app.ts'); await writeFile(file, 'old');
     const task = await session(); await writeFile(file, 'edited');

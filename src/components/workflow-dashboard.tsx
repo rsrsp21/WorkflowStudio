@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { type DragEvent, type FormEvent, useEffect, useMemo, useState } from 'react';
 import type { NodeType, WorkflowEdge, WorkflowNode, WorkflowPlan, WorkflowQuestionResponse } from '@/src/domain/models';
 import { graphEdgePath, layoutWorkflowGraph } from '@/src/domain/graph-layout';
-import { DEFAULT_PLANNING_EXECUTION_SETTINGS, validatePlanningRequest, type PlanningExecutionSettings, type PlanningRequest } from '@/src/domain/planning';
+import { DEFAULT_PLANNING_EXECUTION_SETTINGS, planningEffortsForModel, planningModelsForRuntime, resolvePlanningSettings, validatePlanningRequest, type PlanningExecutionSettings, type PlanningRequest } from '@/src/domain/planning';
 import { isPlanningActive, type PlanningLifecycle } from '@/src/domain/planning-lifecycle';
 import { WORKFLOW_CREATION_EXAMPLES } from '@/src/domain/creation-examples';
 import { composeProductWorkflow, EMPTY_PRODUCT_BRIEF, validateProductBrief } from '@/src/domain/product-creation';
@@ -18,7 +18,7 @@ import SelectField from './select-field';
 import WorkflowNodeSummary from './workflow-node-summary';
 import { WorkflowNodeVisual, workflowNodeTypeLabel } from './workflow-node-visual';
 import type { RuntimeConnection } from '@/src/domain/runtime-connection';
-import { CODEX_MODELS, REASONING_EFFORTS, supportsModelReasoning, type ReasoningEffort } from '@/src/domain/model-settings';
+import type { ReasoningEffort } from '@/src/domain/model-settings';
 
 const NODE_WIDTH = 210;
 const NODE_HEIGHT = 116;
@@ -240,8 +240,7 @@ function WorkflowLibrary({ workflows, projects, assignments, onUse, onDelete }: 
   </section>;
 }
 
-function StructuredWorkflowFields({ form, errors, onChange, onSettingsChange }: { form: WorkflowCreationForm; errors: Record<string, string[]>; onChange: (field: keyof Omit<WorkflowCreationForm, 'settings'>, value: string) => void; onSettingsChange: (settings: Partial<PlanningExecutionSettings>) => void }) {
-  const supportedEfforts = REASONING_EFFORTS.filter((effort) => supportsModelReasoning(form.settings.planningModel, effort));
+function StructuredWorkflowFields({ form, errors, onChange, onSettingsChange, models, efforts }: { form: WorkflowCreationForm; errors: Record<string, string[]>; onChange: (field: keyof Omit<WorkflowCreationForm, 'settings'>, value: string) => void; onSettingsChange: (settings: Partial<PlanningExecutionSettings>) => void; models: readonly string[]; efforts: readonly ReasoningEffort[] }) {
   return <div className="create-fields structured-workflow-fields">
     <div className="wide workflow-part"><div><label htmlFor="dash-workflow-name">Workflow name</label><input id="dash-workflow-name" value={form.name} onChange={(event) => onChange('name', event.target.value)} placeholder="Requirements quality review" aria-invalid={Boolean(errors.workflowName)} />{errors.workflowName && <p className="dash-field-error">{errors.workflowName[0]}</p>}</div></div>
     <div className="wide workflow-part"><div><label htmlFor="dash-workflow-objective">What should this workflow accomplish?</label><textarea id="dash-workflow-objective" rows={3} value={form.objective} onChange={(event) => onChange('objective', event.target.value)} placeholder="What outcome should this workflow produce?" aria-invalid={Boolean(errors.objective || errors.planningPrompt)} />{(errors.objective || errors.planningPrompt) && <p className="dash-field-error">{(errors.objective || errors.planningPrompt)[0]}</p>}</div></div>
@@ -251,7 +250,7 @@ function StructuredWorkflowFields({ form, errors, onChange, onSettingsChange }: 
     <div className="workflow-part"><div><label htmlFor="dash-workflow-decisions">Decision points</label><textarea id="dash-workflow-decisions" rows={4} value={form.decisions} onChange={(event) => onChange('decisions', event.target.value)} placeholder={'Is enough context available?\nDid validation pass?'} /><small>Optional · one decision per line</small></div></div>
     <div className="workflow-part"><div><label htmlFor="dash-workflow-approvals">Human approvals</label><textarea id="dash-workflow-approvals" rows={4} value={form.approvals} onChange={(event) => onChange('approvals', event.target.value)} placeholder="Approve the final review before completion" /><small>Optional · one approval point per line</small></div></div>
     <div className="workflow-part"><div><label htmlFor="dash-constraints">Constraints</label><textarea id="dash-constraints" rows={4} value={form.constraints} onChange={(event) => onChange('constraints', event.target.value)} placeholder="One rule per line" /></div></div>
-    <div className="wide workflow-part"><div><label htmlFor="dash-planning-model">Workflow creation model</label><div className="library-controls"><select id="dash-planning-model" value={form.settings.planningModel} onChange={(event) => { const model = event.target.value; const currentEffort = form.settings.planningReasoningEffort; onSettingsChange({ planningModel: model, planningReasoningEffort: supportsModelReasoning(model, currentEffort) ? currentEffort : 'medium' }); }} aria-invalid={Boolean(errors['executionSettings.planningModel'])}>{CODEX_MODELS.map((model) => <option key={model} value={model}>{model}</option>)}</select><select aria-label="Workflow creation reasoning effort" value={form.settings.planningReasoningEffort} onChange={(event) => onSettingsChange({ planningReasoningEffort: event.target.value as ReasoningEffort })} aria-invalid={Boolean(errors['executionSettings.planningReasoningEffort'])}>{supportedEfforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></div><small>This model generates the workflow graph and repairs it before review. Execution models are configured separately in the graph.</small>{errors['executionSettings.planningModel'] && <p className="dash-field-error">{errors['executionSettings.planningModel'][0]}</p>}{errors['executionSettings.planningReasoningEffort'] && <p className="dash-field-error">{errors['executionSettings.planningReasoningEffort'][0]}</p>}</div></div>
+    <div className="wide workflow-part"><div><label htmlFor="dash-planning-model">Workflow creation model</label><div className="library-controls"><select id="dash-planning-model" value={form.settings.planningModel} onChange={(event) => onSettingsChange({ planningModel: event.target.value })} aria-invalid={Boolean(errors['executionSettings.planningModel'])}>{models.map((model) => <option key={model} value={model}>{model}</option>)}</select><select aria-label="Workflow creation reasoning effort" value={form.settings.planningReasoningEffort} onChange={(event) => onSettingsChange({ planningReasoningEffort: event.target.value as ReasoningEffort })} aria-invalid={Boolean(errors['executionSettings.planningReasoningEffort'])}>{efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></div><small>This model generates the workflow graph and repairs it before review. Execution models are configured separately in the graph.</small>{errors['executionSettings.planningModel'] && <p className="dash-field-error">{errors['executionSettings.planningModel'][0]}</p>}{errors['executionSettings.planningReasoningEffort'] && <p className="dash-field-error">{errors['executionSettings.planningReasoningEffort'][0]}</p>}</div></div>
     </div></details>
   </div>;
 }
@@ -266,6 +265,7 @@ export default function WorkflowDashboard({ user, creationPage = false, productC
   const [serviceOnline, setServiceOnline] = useState(false);
   const [runtimeChecked, setRuntimeChecked] = useState(false);
   const [runtimeMode, setRuntimeMode] = useState<'local' | 'paired'>('local');
+  const [planningRuntime, setPlanningRuntime] = useState<RuntimeConnection>();
   const [usingWorkflow, setUsingWorkflow] = useState<WorkflowPlan | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [reviewDraft, setReviewDraft] = useState<ReviewDraft | null>(null);
@@ -279,6 +279,13 @@ export default function WorkflowDashboard({ user, creationPage = false, productC
   const [workflowExampleId, setWorkflowExampleId] = useState('');
   const [productBrief, setProductBrief] = useState(EMPTY_PRODUCT_BRIEF);
   const [form, setForm] = useState<WorkflowCreationForm>({ name: '', objective: '', stages: '', decisions: '', approvals: '', constraints: '', outputs: '', settings: DEFAULT_PLANNING_EXECUTION_SETTINGS });
+  const planningSettings = resolvePlanningSettings(form.settings, planningRuntime);
+  const planningModels = planningModelsForRuntime(planningRuntime);
+  const planningEfforts = planningEffortsForModel(planningSettings.planningModel, planningRuntime);
+
+  function updatePlanningSettings(settings: Partial<PlanningExecutionSettings>) {
+    setForm((current) => ({ ...current, settings: resolvePlanningSettings({ ...current.settings, ...settings }, planningRuntime) }));
+  }
 
   async function refresh() {
     const rootRequest = fetch('/api/projects/inspect').then((response) => response.json()).catch(() => null);
@@ -287,6 +294,7 @@ export default function WorkflowDashboard({ user, creationPage = false, productC
     const mode = runtimeData.mode === 'paired' ? 'paired' : 'local';
     const activeConnection = (runtimeData.connections ?? []).find((connection: RuntimeConnection) => connection.status === 'online' && connection.authMode === 'chatgpt') as RuntimeConnection | undefined;
     const pairedReady = Boolean(activeConnection);
+    setPlanningRuntime(mode === 'paired' ? activeConnection : undefined);
     setRuntimeMode(mode); setWorkflows(workflowData.workflows ?? []); setSkills(skillData.skills ?? []); setProjects(projectData.projects ?? []); setAssignments(assignmentData.assignments ?? []); setServiceOnline(mode === 'local' ? healthData.status === 'ok' : pairedReady);
     setRuntimeChecked(true);
     if (mode === 'paired' && activeConnection?.allowedRoots[0]) setPlanningRoot(activeConnection.allowedRoots[0]);
@@ -302,6 +310,7 @@ export default function WorkflowDashboard({ user, creationPage = false, productC
       const data = JSON.parse((event as MessageEvent).data) as { connections?: RuntimeConnection[]; mode?: 'local' | 'paired' };
       const mode = data.mode === 'paired' ? 'paired' : 'local';
       const activeConnection = (data.connections ?? []).find((connection) => connection.status === 'online' && connection.authMode === 'chatgpt');
+      setPlanningRuntime(mode === 'paired' ? activeConnection : undefined);
       setRuntimeMode(mode); setServiceOnline(mode === 'local' || Boolean(activeConnection));
       if (mode === 'paired' && activeConnection?.allowedRoots[0]) setPlanningRoot(activeConnection.allowedRoots[0]);
       if (offlineTimer) window.clearTimeout(offlineTimer);
@@ -382,7 +391,7 @@ export default function WorkflowDashboard({ user, creationPage = false, productC
       if (Object.keys(briefErrors).length) { setErrors(briefErrors); setMessage('Complete the highlighted product fields.'); return; }
     }
     const source = productCreationPage ? composeProductWorkflow(productBrief) : form;
-    const request: PlanningRequest = { workflowName: source.name, planningPrompt: composePlanningPrompt(source), workspacePath: planningRoot, constraints: splitLines(source.constraints), outputRequirements: splitLines(source.outputs), executionSettings: form.settings };
+    const request: PlanningRequest = { workflowName: source.name, planningPrompt: composePlanningPrompt(source), workspacePath: planningRoot, constraints: splitLines(source.constraints), outputRequirements: splitLines(source.outputs), executionSettings: planningSettings };
     const validation = validatePlanningRequest(request);
     if (!source.objective.trim()) validation.objective = ['Workflow objective is required.'];
     if (!splitLines(source.stages).length) validation.stages = ['Add at least one workflow stage.'];
@@ -464,8 +473,8 @@ export default function WorkflowDashboard({ user, creationPage = false, productC
         {!productCreationPage && <div className="creation-example-bar"><span>Need a starting point?</span>
           <SelectField ariaLabel="Use a workflow creation example" value={workflowExampleId} options={[{ value: "", label: "Use workflow example" }, ...WORKFLOW_CREATION_EXAMPLES.map((example) => ({ value: example.id, label: example.label }))]} onChange={applyWorkflowExample} />
         </div>}
-        {productCreationPage ? <ProductCreationFields brief={productBrief} errors={errors} onChange={setProductBrief} settings={form.settings} onSettingsChange={(settings) => setForm((current) => ({ ...current, settings: { ...current.settings, ...settings } }))} />
-          : <StructuredWorkflowFields form={form} errors={errors} onChange={(field, value) => setForm((current) => ({ ...current, [field]: value }))} onSettingsChange={(settings) => setForm((current) => ({ ...current, settings: { ...current.settings, ...settings } }))} />}
+        {productCreationPage ? <ProductCreationFields brief={productBrief} errors={errors} onChange={setProductBrief} settings={planningSettings} onSettingsChange={updatePlanningSettings} models={planningModels} efforts={planningEfforts} />
+          : <StructuredWorkflowFields form={{ ...form, settings: planningSettings }} errors={errors} onChange={(field, value) => setForm((current) => ({ ...current, [field]: value }))} onSettingsChange={updatePlanningSettings} models={planningModels} efforts={planningEfforts} />}
         {(planningActive || logs.length > 0) && <section className={`creation-activity ${lifecycle}`} aria-live="polite"><header><div><Icon name="activity" /><div><h3>Codex activity</h3><p>{planningActive ? 'Generating your workflow' : lifecycle === 'success' ? 'Generation completed' : lifecycle === 'failure' ? 'Generation failed' : 'Generation activity'}</p></div></div><strong>{elapsedLabel(elapsedSeconds)}</strong></header><ol>{logs.map((entry, index) => <li key={`${index}-${entry}`}><span /> <code>{entry}</code></li>)}</ol></section>}
         <footer>
           <div><p className={lifecycle === "failure" || Object.keys(errors).length ? "create-message error" : "create-message"} role="status">

@@ -1,6 +1,6 @@
 {
   "name": "workflow-studio-companion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Private local runtime for Workflow Studio",
   "author": "Workflow Studio",
   "private": true,
@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@openai/codex": "0.149.1",
-    "next": "16.4.3",
+    "next": "16.4.6",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   }

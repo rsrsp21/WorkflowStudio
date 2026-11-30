@@ -160,13 +160,16 @@ describe('paired user-owned Codex runtimes', () => {
     expect(await repository.completeRuntimeJob(claimed.connection.id, queued.id, reclaimed!.leaseId!, { result: { raw: 'done' } })).toBe(true);
   });
 
-  it('dispatches planning through the signed-in user runtime instead of the web host', async () => {
+  it('dispatches planning with a model and effort supported by the signed-in companion', async () => {
     const owner = await userSession('planner@example.com');
     const repository = await import('@/src/storage/runtime-connection-repository');
     const pairing = await repository.createRuntimePairing(owner.user.id);
     const claimed = await repository.claimRuntimePairing({ code: pairing.pairingCode, allowedRoots: [directory] });
     if (!claimed) throw new Error('Runtime setup failed.');
-    await repository.heartbeatRuntime(claimed.connection.id, { authMode: 'chatgpt', codexAccountLabel: 'planner@example.com' });
+    await repository.heartbeatRuntime(claimed.connection.id, {
+      authMode: 'chatgpt', codexAccountLabel: 'planner@example.com',
+      supportedModels: ['gpt-5.6-terra', 'gpt-5.6-luna'], supportedReasoningEfforts: ['low', 'high']
+    });
 
     const { PairedCodexRuntimeAdapter } = await import('@/src/adapters/paired-runtime-adapter');
     const planning = new PairedCodexRuntimeAdapter(owner.user.id).createPlanningThread({
@@ -174,9 +177,12 @@ describe('paired user-owned Codex runtimes', () => {
       constraints: [], outputRequirements: [],
       executionSettings: { approvalPolicy: 'destructive-actions', sandboxMode: 'read-only', maxRetries: 1, maxConcurrentNodes: 1, planningModel: 'gpt-5.6-sol', planningReasoningEffort: 'medium' }
     });
-    const leased = await repository.leaseNextRuntimeJob(claimed.connection.id);
+    const leased = await waitForLease(repository, claimed.connection.id);
     expect(leased).toMatchObject({ userId: owner.user.id, connectionId: claimed.connection.id, kind: 'planning' });
-    expect(leased?.payload).toMatchObject({ cwd: directory, permission: 'read-only', serviceName: 'workflow_studio_planning' });
+    expect(leased.payload).toMatchObject({
+      cwd: directory, permission: 'read-only', serviceName: 'workflow_studio_planning',
+      modelSettings: { model: 'gpt-5.6-terra', reasoningEffort: 'low' }
+    });
     await repository.completeRuntimeJob(claimed.connection.id, leased!.id, leased!.leaseId!, { result: { raw: JSON.stringify(validResponse()), providerThreadId: 'thread-user-runtime' } });
 
     await expect(planning).resolves.toMatchObject({ ok: true, value: { trace: { planningThreadId: 'thread-user-runtime' } } });

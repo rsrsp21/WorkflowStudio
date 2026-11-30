@@ -18,6 +18,18 @@ describe('Codex planning response parser', () => {
     if (result.ok) expect(result.value.trace).toEqual({ planningRequestId: 'request-runtime', planningThreadId: 'thread-runtime', planId: 'plan-1' });
   });
 
+  it('repairs a generated zero loop limit only when the plan has no loop node', () => {
+    const response = validResponse();
+    response.plan.harness.maxLoopIterations = 0;
+    expect(parsePlanningMessage(JSON.stringify(response), 'request-runtime')).toMatchObject({
+      ok: true, value: { plan: { harness: { maxLoopIterations: 1 } } }
+    });
+    response.plan.nodes[1].type = 'loop';
+    expect(parsePlanningMessage(JSON.stringify(response), 'request-runtime')).toMatchObject({
+      ok: false, error: { code: 'INVALID_PLAN', message: expect.stringContaining('Maximum loop iterations must be between 1 and 100.') }
+    });
+  });
+
   it('rejects free-form provider prose', () => {
     const result = parsePlanningMessage('Here is the plan you requested.', 'request-1');
     expect(result).toMatchObject({ ok: false, error: { code: 'MALFORMED_RESPONSE' } });

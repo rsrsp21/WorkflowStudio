@@ -5,7 +5,7 @@ export type RuntimeToolApprovalKind = 'command' | 'file-change' | 'permissions' 
 export type RuntimeToolApprovalStatus = 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
 export type RuntimeToolApprovalDecision = 'accept' | 'decline' | 'cancel';
 export const COMPANION_PROTOCOL_VERSION = 1;
-export const COMPANION_APP_VERSION = '0.2.0';
+export const COMPANION_APP_VERSION = '0.2.1';
 export const COMPANION_MINIMUM_APP_VERSION = '0.1.0';
 
 export function companionSupportsVerbosity(version?: string) {

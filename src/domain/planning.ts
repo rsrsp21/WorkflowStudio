@@ -1,5 +1,6 @@
 import { validateWorkflowPlan, type HarnessPolicy, type WorkflowPlan, type WorkflowQuestionResponse } from './models';
-import { CODEX_MODELS, REASONING_EFFORTS, supportsModelReasoning, type ReasoningEffort } from './model-settings';
+import { CODEX_MODELS, REASONING_EFFORTS, companionDefaultModel, supportsModelReasoning, type ReasoningEffort } from './model-settings';
+import type { RuntimeConnection } from './runtime-connection';
 
 export interface PlanningSkillSummary {
   id: string;
@@ -23,6 +24,30 @@ export interface PlanningExecutionSettings {
   /** Model used to generate and repair the workflow definition. */
   planningModel: string;
   planningReasoningEffort: ReasoningEffort;
+}
+
+type PlanningCapabilities = Pick<RuntimeConnection, 'supportedModels' | 'supportedReasoningEfforts'>;
+
+export function planningEffortsForModel(model: string, runtime?: PlanningCapabilities) {
+  const reported = runtime?.supportedReasoningEfforts;
+  return REASONING_EFFORTS.filter((effort) =>
+    supportsModelReasoning(model, effort) && (!reported?.length || reported.includes(effort)));
+}
+
+export function planningModelsForRuntime(runtime?: PlanningCapabilities) {
+  const reported = runtime?.supportedModels;
+  const models = reported?.length ? reported : CODEX_MODELS;
+  return models.filter((model) =>
+    CODEX_MODELS.some((knownModel) => knownModel === model) && planningEffortsForModel(model, runtime).length > 0);
+}
+
+export function resolvePlanningSettings(settings: PlanningExecutionSettings, runtime?: PlanningCapabilities): PlanningExecutionSettings {
+  const planningModel = companionDefaultModel(planningModelsForRuntime(runtime), settings.planningModel) ?? settings.planningModel;
+  const efforts = planningEffortsForModel(planningModel, runtime);
+  const planningReasoningEffort = efforts.includes(settings.planningReasoningEffort)
+    ? settings.planningReasoningEffort
+    : efforts.includes('medium') ? 'medium' : efforts[0] ?? settings.planningReasoningEffort;
+  return { ...settings, planningModel, planningReasoningEffort };
 }
 
 /** The only input accepted by the planning boundary. */

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 let CONFIG_PATH;
 const RUNTIME_PACKAGE_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const COMPANION_PROTOCOL_VERSION = 1;
-const COMPANION_APP_VERSION = '0.2.0';
+const COMPANION_APP_VERSION = '0.2.1';
 let stopping = false;
 let shutdown = new AbortController();
 const activeClients = new Set();

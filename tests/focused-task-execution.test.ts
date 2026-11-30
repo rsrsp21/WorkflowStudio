@@ -76,4 +76,17 @@ describe('focused Codex task execution', () => {
     });
     expect(runFocusedTask).toHaveBeenCalledWith(built);
   });
+
+  it('parses plain text alongside structured outputs and still enforces the declared types', () => {
+    const task: CodexFocusedTaskRequest = {
+      ...request(), outputKeys: ['sum', 'confirmationDraft'], outputSchemas: { sum: 'number', confirmationDraft: 'string' }
+    };
+    const text = 'Confirmed: the total is 5.';
+    expect(parseFocusedTaskMessage(response({ outputs: [
+      { key: 'sum', valueJson: '5' }, { key: 'confirmationDraft', valueJson: text }
+    ] }), task).output).toEqual({ sum: 5, confirmationDraft: text });
+    expect(() => parseFocusedTaskMessage(response({ outputs: [
+      { key: 'sum', valueJson: 'five' }, { key: 'confirmationDraft', valueJson: text }
+    ] }), task)).toThrow('output sum must be number');
+  });
 });

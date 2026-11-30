@@ -1,15 +1,17 @@
 'use client';
 
 import { PRODUCT_DELIVERY_STAGES, type ProductBrief } from '@/src/domain/product-creation';
-import { CODEX_MODELS, REASONING_EFFORTS, supportsModelReasoning, type ReasoningEffort } from '@/src/domain/model-settings';
+import type { ReasoningEffort } from '@/src/domain/model-settings';
 import type { PlanningExecutionSettings } from '@/src/domain/planning';
 
-export default function ProductCreationFields({ brief, errors, onChange, settings, onSettingsChange }: {
+export default function ProductCreationFields({ brief, errors, onChange, settings, onSettingsChange, models, efforts }: {
   brief: ProductBrief;
   errors: Record<string, string[]>;
   onChange: (brief: ProductBrief) => void;
   settings: PlanningExecutionSettings;
   onSettingsChange: (settings: Partial<PlanningExecutionSettings>) => void;
+  models: readonly string[];
+  efforts: readonly ReasoningEffort[];
 }) {
   const fields: Array<{ field: keyof ProductBrief; label: string; placeholder: string; error?: string; rows?: number }> = [
     { field: 'name', label: 'Product name', placeholder: 'Your product name', error: 'workflowName' },
@@ -42,11 +44,11 @@ export default function ProductCreationFields({ brief, errors, onChange, setting
           <div className="wide workflow-part"><div>
         <label htmlFor="product-planning-model">Workflow creation model</label>
         <div className="library-controls">
-          <select id="product-planning-model" value={settings.planningModel} onChange={(event) => onSettingsChange({ planningModel: event.target.value, planningReasoningEffort: supportsModelReasoning(event.target.value, settings.planningReasoningEffort) ? settings.planningReasoningEffort : 'medium' })}>
-            {CODEX_MODELS.map((model) => <option key={model} value={model}>{model}</option>)}
+          <select id="product-planning-model" value={settings.planningModel} onChange={(event) => onSettingsChange({ planningModel: event.target.value })}>
+            {models.map((model) => <option key={model} value={model}>{model}</option>)}
           </select>
           <select aria-label="Product workflow creation reasoning effort" value={settings.planningReasoningEffort} onChange={(event) => onSettingsChange({ planningReasoningEffort: event.target.value as ReasoningEffort })}>
-            {REASONING_EFFORTS.filter((effort) => supportsModelReasoning(settings.planningModel, effort)).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+            {efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
           </select>
         </div>
         <small>Execution models and permissions are reviewed separately in the graph and project assignment.</small>

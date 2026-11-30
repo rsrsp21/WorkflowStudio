@@ -19,7 +19,7 @@ Keep PowerShell open. You may close the browser tab. Run the same command to reo
 
 ## Administrator packaging and deployment
 
-Run npm --prefix companion install, npm run companion:build, then npm run companion:package from the development checkout. Output: release/companion-next/Workflow-Studio-Companion-0.2.0-win-x64.zip plus its SHA-256 file. Packaging downloads official portable Node.js 24.15.0 for Windows x64 and verifies its checksum. Only the companion allowlist and required runtime helpers are included; database configuration, credentials, and main app code are excluded.
+Run npm --prefix companion install, npm run companion:build, then npm run companion:package from the development checkout. Output: release/companion-next/Workflow-Studio-Companion-0.2.1-win-x64.zip plus its SHA-256 file. Packaging downloads official portable Node.js 24.15.0 for Windows x64 and verifies its checksum. Only the companion allowlist and required runtime helpers are included; database configuration, credentials, and main app code are excluded.
 
 For a production release, create an Ed25519 key in an approved secret location and keep the private key outside the repository:
 
@@ -27,7 +27,7 @@ For a production release, create an Ed25519 key in an approved secret location a
 openssl genpkey -algorithm ED25519 -out C:\secure\workflow-studio-companion-private.pem
 $env:WORKFLOW_STUDIO_COMPANION_SIGNING_KEY_FILE='C:\secure\workflow-studio-companion-private.pem'
 npm run companion:package
-npm run companion:verify -- release\companion-next\Workflow-Studio-Companion-0.2.0-win-x64.zip release\companion-next\Workflow-Studio-Companion-0.2.0-win-x64.zip.sig.json release\companion-next\Workflow-Studio-Companion-0.2.0-win-x64.zip.public.pem
+npm run companion:verify -- release\companion-next\Workflow-Studio-Companion-0.2.1-win-x64.zip release\companion-next\Workflow-Studio-Companion-0.2.1-win-x64.zip.sig.json release\companion-next\Workflow-Studio-Companion-0.2.1-win-x64.zip.public.pem
 ```
 
 Publish the ZIP, `.sha256`, `.sig.json`, and public PEM through the approved HTTPS channel. Store the private key only in the release secret store. Configure the download, signature, and public-key URLs on the server; the Setup guide exposes the integrity files to users and IT reviewers.
